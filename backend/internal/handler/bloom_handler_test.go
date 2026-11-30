@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -12,7 +13,9 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/bloomrules"
 	apperrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
@@ -25,6 +28,79 @@ type gardenStoreFixture struct {
 	legacySpend    decimal.Decimal
 	aggregateCalls int
 	claimCalls     int
+}
+
+type bloomPromotionSettingsFixture struct {
+	service.SettingRepository
+	raw string
+	err error
+}
+
+func (s *bloomPromotionSettingsFixture) GetValue(_ context.Context, key string) (string, error) {
+	if key != service.SettingRechargeBonusExcludedUserIDs {
+		return "", service.ErrSettingNotFound
+	}
+	return s.raw, s.err
+}
+
+func TestBloomRechargePromotionExclusions(t *testing.T) {
+	store := &gardenStoreFixture{}
+	settings := &bloomPromotionSettingsFixture{raw: `[42]`}
+	handler := BloomHandler{store: store, settings: settings}
+	request := func(userID int64, claimID string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: userID})
+		if claimID == "" {
+			ctx.Request = httptest.NewRequest(http.MethodGet, "/bloom/tasks", nil)
+			handler.List(ctx)
+		} else {
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/bloom/tasks/"+claimID+"/claim", nil)
+			ctx.Params = gin.Params{{Key: "id", Value: claimID}}
+			handler.Claim(ctx)
+		}
+		return recorder
+	}
+	requireExcluded := func(recorder *httptest.ResponseRecorder) {
+		t.Helper()
+		require.Equal(t, http.StatusForbidden, recorder.Code)
+		require.Equal(t, "private, no-store", recorder.Header().Get("Cache-Control"))
+		require.Contains(t, recorder.Body.String(), `"reason":"BLOOM_PARTICIPATION_EXCLUDED"`)
+	}
+
+	requireExcluded(request(42, ""))
+	require.Empty(t, store.week.Tasks)
+	require.Zero(t, store.aggregateCalls)
+
+	list := request(41, "")
+	require.Equal(t, http.StatusOK, list.Code)
+	var issued struct {
+		Data bloomGarden
+	}
+	require.NoError(t, json.Unmarshal(list.Body.Bytes(), &issued))
+	require.Len(t, issued.Data.Tasks, 4)
+	taskID := issued.Data.Tasks[0].ID
+	require.Equal(t, bloomrules.CheckIn, issued.Data.Tasks[0].Metric)
+
+	settings.raw = `[41,42]`
+	requireExcluded(request(41, taskID))
+	requireExcluded(request(41, ""))
+	require.Len(t, store.week.Tasks, 22)
+	require.Zero(t, store.claimCalls)
+	require.Zero(t, store.week.SpentMicros)
+
+	settings.err = errors.New("settings unavailable")
+	require.Equal(t, http.StatusInternalServerError, request(41, taskID).Code)
+	require.Zero(t, store.claimCalls)
+	settings.err = nil
+	settings.raw = `invalid`
+	require.Equal(t, http.StatusInternalServerError, request(41, taskID).Code)
+	require.Zero(t, store.claimCalls)
+
+	settings.err = service.ErrSettingNotFound
+	require.Equal(t, http.StatusOK, request(41, taskID).Code)
+	require.Equal(t, 1, store.claimCalls)
+	require.Positive(t, store.week.SpentMicros)
 }
 
 func (s *gardenStoreFixture) GetWeek(context.Context, int64, time.Time) (service.BloomWeek, error) {

@@ -11,6 +11,7 @@ export const useBloomStore = defineStore('bloom', () => {
   const data = ref<BloomTasks | null>(null)
   const loading = ref(false)
   const loadFailed = ref(false)
+  const excluded = ref(false)
   const claiming = ref<BloomTask['id'] | null>(null)
   let session = new AbortController()
   let lastLoaded = -Infinity
@@ -31,6 +32,7 @@ export const useBloomStore = defineStore('bloom', () => {
     clearSnapshot()
     loading.value = false
     claiming.value = null
+    excluded.value = false
   }
 
   function applySnapshot(snapshot: BloomTasks) {
@@ -38,6 +40,7 @@ export const useBloomStore = defineStore('bloom', () => {
     if (expiration <= Date.now()) return false
     data.value = snapshot
     loadFailed.value = false
+    excluded.value = false
     lastLoaded = Date.now()
     clearTimeout(timer)
     resetAt = Number.isFinite(expiration) ? expiration : Infinity
@@ -46,6 +49,15 @@ export const useBloomStore = defineStore('bloom', () => {
         if (Date.now() >= resetAt) clearSnapshot()
       }, Math.min(resetAt - lastLoaded, 2_147_483_647))
     }
+    return true
+  }
+
+  function applyExclusion(error: unknown) {
+    if (typeof error !== 'object' || error === null || !('reason' in error) ||
+      error.reason !== 'BLOOM_PARTICIPATION_EXCLUDED') return false
+    clearSnapshot()
+    excluded.value = true
+    lastLoaded = Date.now()
     return true
   }
 
@@ -60,8 +72,8 @@ export const useBloomStore = defineStore('bloom', () => {
     try {
       const snapshot = await getBloomTasks(signal)
       if (!signal.aborted && !applySnapshot(snapshot)) loadFailed.value = true
-    } catch {
-      if (!signal.aborted) loadFailed.value = true
+    } catch (error) {
+      if (!signal.aborted && !applyExclusion(error)) loadFailed.value = true
     } finally {
       if (!signal.aborted) loading.value = false
     }
@@ -83,15 +95,18 @@ export const useBloomStore = defineStore('bloom', () => {
       const applied = applySnapshot(snapshot)
       void auth.refreshUser(signal).catch(() => {})
       return { unlocked: applied && snapshot.collected_flowers > previousFlowers, previousFlowers }
+    } catch (error) {
+      if (signal.aborted || applyExclusion(error)) return
+      throw error
     } finally {
       if (!signal.aborted) {
         claiming.value = null
-        if (!data.value) void refresh()
+        if (!data.value && !excluded.value) void refresh()
       }
     }
   }
 
   watch(account, clearSession, { flush: 'sync' })
   onScopeDispose(clearSession)
-  return { data, loading, loadFailed, claiming, refresh, claim }
+  return { data, loading, loadFailed, excluded, claiming, refresh, claim }
 })

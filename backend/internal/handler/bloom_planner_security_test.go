@@ -30,10 +30,10 @@ type bloomSecuritySettingsFixture struct {
 }
 
 func (store *bloomSecuritySettingsFixture) GetValue(_ context.Context, key string) (string, error) {
-	store.reads.Add(1)
 	if key != bloomPlannerKey {
 		return "", service.ErrSettingNotFound
 	}
+	store.reads.Add(1)
 	return store.value, store.err
 }
 
@@ -473,7 +473,7 @@ func TestBloomPlannerSecurityGardenResponsesAndSnapshots(t *testing.T) {
 				bloomSecuritySaveSettings(t, settings, saved)
 			}
 			store := &gardenStoreFixture{}
-			handler := &BloomHandler{store: store, planner: planner}
+			handler := &BloomHandler{store: store, settings: settings, planner: planner}
 			ginContext, recorder := bloomSecurityContext(http.MethodGet, "/api/v1/bloom/tasks", "", 42, service.RoleUser)
 			handler.List(ginContext)
 			listed := bloomSecurityCheckGardenResponse(t, recorder)

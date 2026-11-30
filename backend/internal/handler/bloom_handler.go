@@ -22,6 +22,7 @@ import (
 
 type BloomHandler struct {
 	store             service.BloomRepository
+	settings          service.SettingRepository
 	balances          *service.BillingCacheService
 	keys              *service.APIKeyService
 	planner           *bloomPlanner
@@ -32,7 +33,7 @@ type BloomHandler struct {
 }
 
 func NewBloomHandler(store service.BloomRepository, balances *service.BillingCacheService, keys *service.APIKeyService, settings service.SettingRepository, cfg *config.Config, alerts *service.OpsAlertEvaluatorService) *BloomHandler {
-	return &BloomHandler{store: store, balances: balances, keys: keys, planner: newBloomPlanner(settings, keys, cfg.Server.Port),
+	return &BloomHandler{store: store, settings: settings, balances: balances, keys: keys, planner: newBloomPlanner(settings, keys, cfg.Server.Port),
 		legacyWalletSpend: cfg.RunMode == config.RunModeStandard, alerts: alerts}
 }
 
@@ -255,6 +256,17 @@ func (h *BloomHandler) serveGarden(c *gin.Context, claiming bool) {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
+	c.Header("Cache-Control", "private, no-store")
+	ctx := c.Request.Context()
+	excluded, err := service.IsRechargePromotionExcluded(ctx, h.settings, subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if excluded {
+		response.ErrorFrom(c, apperrors.Forbidden("BLOOM_PARTICIPATION_EXCLUDED", "This account does not participate in the Task Garden"))
+		return
+	}
 	var taskID int64
 	if claiming {
 		var err error
@@ -264,7 +276,6 @@ func (h *BloomHandler) serveGarden(c *gin.Context, claiming bool) {
 			return
 		}
 	}
-	ctx := c.Request.Context()
 	garden, err := h.garden(ctx, subject.UserID, time.Now(), timezone.Location())
 	if err == nil && claiming {
 		err = h.claim(ctx, subject.UserID, taskID, garden)
@@ -280,7 +291,6 @@ func (h *BloomHandler) serveGarden(c *gin.Context, claiming bool) {
 		}
 		return
 	}
-	c.Header("Cache-Control", "private, no-store")
 	response.Success(c, garden)
 }
 

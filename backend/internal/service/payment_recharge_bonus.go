@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -66,20 +67,35 @@ func normalizeRechargeBonusExcludedUserIDs(ids []int64) ([]int64, error) {
 }
 
 func parseRechargeBonusExcludedUserIDs(raw string) []int64 {
-	if raw == "" {
-		return []int64{}
-	}
-	var ids []int64
-	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
-		slog.Warn("[Payment] Invalid recharge promotion exclusions", "error", err)
-		return []int64{}
-	}
-	normalized, err := normalizeRechargeBonusExcludedUserIDs(ids)
+	ids, err := decodeRechargeBonusExcludedUserIDs(raw)
 	if err != nil {
 		slog.Warn("[Payment] Invalid recharge promotion exclusions", "error", err)
 		return []int64{}
 	}
-	return normalized
+	return ids
+}
+
+func decodeRechargeBonusExcludedUserIDs(raw string) ([]int64, error) {
+	if raw == "" {
+		return []int64{}, nil
+	}
+	var ids []int64
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+		return nil, err
+	}
+	return normalizeRechargeBonusExcludedUserIDs(ids)
+}
+
+func IsRechargePromotionExcluded(ctx context.Context, settings SettingRepository, userID int64) (bool, error) {
+	raw, err := settings.GetValue(ctx, SettingRechargeBonusExcludedUserIDs)
+	if errors.Is(err, ErrSettingNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	ids, err := decodeRechargeBonusExcludedUserIDs(raw)
+	return slices.Contains(ids, userID), err
 }
 
 func (cfg *PaymentConfig) RechargePromotionForUser(userID int64) *PaymentConfig {

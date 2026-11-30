@@ -1,5 +1,5 @@
 <template>
-  <div class="bloom-garden group relative mb-2" :class="{ 'bloom-garden-collapsed': collapsed }">
+  <div v-if="!excluded" class="bloom-garden group relative mb-2" :class="{ 'bloom-garden-collapsed': collapsed }">
     <button
       type="button"
       class="flex min-h-11 w-full items-center gap-2 rounded-lg bg-emerald-50 px-2 py-1 text-start text-sm font-medium text-emerald-900 hover:bg-emerald-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-200 dark:hover:bg-emerald-900/60"
@@ -166,7 +166,7 @@ const previewId = useId()
 const show = ref(false)
 const dialogBody = ref<HTMLElement | null>(null)
 const bloom = useBloomStore()
-const { data, loading, loadFailed, claiming } = storeToRefs(bloom)
+const { data, loading, loadFailed, excluded, claiming } = storeToRefs(bloom)
 const { refresh } = bloom
 const failedClaim = ref<BloomTask['id'] | null>(null)
 const feedback = ref('')
@@ -294,6 +294,9 @@ watch(show, (isOpen, _, onCleanup) => {
     document.removeEventListener('visibilitychange', refreshOnReturn)
     window.removeEventListener('focus', refreshOnReturn)
   })
+})
+watch(excluded, (value) => {
+  if (value) show.value = false
 })
 onMounted(() => void refresh())
 onActivated(() => void refresh())

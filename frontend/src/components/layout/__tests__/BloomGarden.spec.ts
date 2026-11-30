@@ -65,6 +65,26 @@ afterEach(() => {
 })
 
 describe('Task Garden', () => {
+  it('hides the entrance when participation is excluded', async () => {
+    vi.mocked(getBloomTasks).mockRejectedValue({ status: 403, reason: 'BLOOM_PARTICIPATION_EXCLUDED' })
+    wrapper = mount(BloomGarden, { attachTo: document.body, props: { collapsed: false }, global: { plugins: plugins() } })
+    await flushPromises()
+    expect(wrapper.find('[aria-haspopup="dialog"]').exists()).toBe(false)
+    expect(useBloomStore(pinia).loadFailed).toBe(false)
+  })
+
+  it('closes the garden if participation is revoked between loading and claiming', async () => {
+    vi.mocked(claimBloomTask).mockRejectedValue({ status: 403, reason: 'BLOOM_PARTICIPATION_EXCLUDED' })
+    wrapper = mount(BloomGarden, { attachTo: document.body, props: { collapsed: false }, global: { plugins: plugins() } })
+    await openGarden()
+    buttonFor('checkin').click()
+    await flushPromises()
+    expect(wrapper.find('[aria-haspopup="dialog"]').exists()).toBe(false)
+    expect(dialog()).toBeNull()
+    expect(useBloomStore(pinia).data).toBeNull()
+    expect(useAuthStore(pinia).refreshUser).not.toHaveBeenCalled()
+  })
+
   it('keeps weekly progress separate and restores keyboard focus after closing', async () => {
     wrapper = mount(BloomGarden, { attachTo: document.body, props: { collapsed: true }, global: { plugins: plugins() } })
     await flushPromises()

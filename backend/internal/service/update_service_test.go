@@ -386,6 +386,18 @@ func newRollbackTestService(current string, releases []*GitHubRelease) *UpdateSe
 	)
 }
 
+func TestUpdateServiceApplyReleaseAssetsRejectsMissingChecksumFile(t *testing.T) {
+	svc := NewUpdateService(&updateServiceCacheStub{}, &updateServiceGitHubClientStub{}, "0.1.0", "release")
+	archive := svc.getArchiveName() + ".tar.gz"
+
+	err := svc.applyReleaseAssets(context.Background(), []Asset{{
+		Name:        archive,
+		DownloadURL: "https://github.com/Wei-Shaw/sub2api/releases/download/v0.2.9/" + archive,
+	}})
+
+	require.ErrorContains(t, err, "checksums.txt")
+}
+
 func TestUpdateServiceListRollbackVersionsFiltersAndCaps(t *testing.T) {
 	releases := []*GitHubRelease{
 		{TagName: "v0.1.148", PublishedAt: "2026-07-09T00:00:00Z"},                       // newer than current: excluded

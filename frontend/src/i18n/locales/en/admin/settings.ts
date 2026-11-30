@@ -793,7 +793,7 @@ export default {
         rechargeFeeRateHint: 'Percentage of service fee charged on top of recharge amount, 0 means no fee',
         rechargeFeePreview: 'Preview: Recharge 100, fee {fee}',
         rechargeBonus: {
-          excludedUsers: 'Accounts excluded from recharge promotions',
+          excludedUsers: 'Accounts excluded from recharge promotions and the Task Garden',
           label: 'Recharge Promotion Tiers',
           hint: 'Balance top-ups match a tier by the amount the user enters (highest threshold not above it). Leave empty for no promotion. Subscriptions are not affected.',
           modeLabel: 'Promotion type',
