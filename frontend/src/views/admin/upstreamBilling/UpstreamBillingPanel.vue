@@ -1,5 +1,6 @@
 <template>
-  <div class="mx-auto w-full min-w-0 max-w-7xl space-y-6">
+  <div class="mx-auto w-full min-w-0 max-w-7xl">
+    <div v-show="!shareOpen" class="space-y-6">
     <header class="flex flex-wrap items-center justify-between gap-4">
       <h1 class="text-2xl font-semibold text-gray-900 dark:text-white">{{ t('adminUpstreamBilling.title') }}</h1>
       <div class="flex flex-wrap items-center gap-2">
@@ -16,6 +17,10 @@
             {{ t(r.label) }}
           </button>
         </div>
+        <button type="button" class="btn btn-secondary" @click="openPolicy">
+          <Icon name="edit" size="sm" class="mr-1.5" />
+          {{ t('adminUpstreamBilling.policy.title') }}
+        </button>
         <button type="button" class="btn btn-primary" :disabled="running" @click="runAll">
           <Icon name="refresh" size="sm" class="mr-1.5" :class="running && 'animate-spin'" />
           {{ running ? t('adminUpstreamBilling.running') : t('adminUpstreamBilling.runNow') }}
@@ -202,11 +207,27 @@
               <span v-if="statusCounts[f] != null" class="rounded-full px-1.5 text-xs tabular-nums" :class="statusFilter === f ? 'bg-white/20' : 'bg-gray-100 dark:bg-dark-700'">{{ statusCounts[f] }}</span>
             </button>
           </div>
-          <div class="flex items-center gap-2">
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-5 py-3 dark:border-dark-700">
+          <div class="flex max-w-full flex-wrap items-center gap-2">
             <select v-model="accountFilter" class="input h-9 w-48 max-w-full py-1 text-sm" :aria-label="t('adminUpstreamBilling.anomalies.account')" @change="reloadAnomalies">
               <option :value="0">{{ t('adminUpstreamBilling.anomalies.allAccounts') }}</option>
               <option v-for="o in accountOptions" :key="o.id" :value="o.id">{{ o.name }}</option>
             </select>
+            <select v-model="kindFilter" class="input h-9 w-48 max-w-full py-1 text-sm" :aria-label="t('adminUpstreamBilling.anomalies.what')" @change="reloadAnomalies">
+              <option value="">{{ t('adminUpstreamBilling.anomalies.allKinds') }}</option>
+              <option v-for="kind in anomalyKinds" :key="kind" :value="kind">{{ kindLabel(kind) }}</option>
+            </select>
+            <form class="flex max-w-full items-center gap-2" @submit.prevent="applyUserFilter">
+              <input v-model.trim="userFilterInput" class="input h-9 min-w-0 w-32 py-1 text-sm" inputmode="numeric" pattern="[1-9][0-9]*" :aria-label="t('adminUpstreamBilling.anomalies.userId')" :placeholder="t('adminUpstreamBilling.anomalies.userId')" />
+              <button class="btn btn-secondary btn-sm h-9" type="submit">{{ t('adminUpstreamBilling.anomalies.filterUser') }}</button>
+            </form>
+          </div>
+          <div class="flex max-w-full flex-wrap items-center gap-2">
+            <button type="button" class="btn btn-secondary btn-sm h-9" :disabled="anomaliesLoading || anomalies.length === 0" @click="openShare">
+              <Icon name="eye" size="xs" class="mr-1" />
+              {{ t('adminUpstreamBilling.share.title') }}
+            </button>
             <button type="button" class="btn btn-secondary btn-sm h-9" :disabled="anomaliesLoading || anomalies.length === 0" @click="exportCsv">
               <Icon name="download" size="xs" class="mr-1" />
               {{ t('adminUpstreamBilling.anomalies.exportCsv') }}
@@ -216,9 +237,8 @@
 
         <div v-if="selected.length" class="flex flex-wrap items-center gap-2 bg-primary-50 px-5 py-2.5 text-sm dark:bg-primary-500/10">
           <span class="font-medium text-primary-700 dark:text-primary-300">{{ t('adminUpstreamBilling.anomalies.selected', { count: selected.length }) }}</span>
-          <span class="mx-1 h-4 w-px bg-primary-200 dark:bg-primary-500/30"></span>
-          <button v-for="act in bulkActions" :key="act" type="button" class="rounded-lg px-2.5 py-1 text-primary-700 hover:bg-primary-100 dark:text-primary-300 dark:hover:bg-primary-500/20" @click="setStatus(act)">
-            {{ t(`adminUpstreamBilling.action.${act}`) }}
+          <button type="button" class="btn btn-secondary btn-sm" @click="openHandling()">
+            {{ t('adminUpstreamBilling.handling.batch') }}
           </button>
           <button type="button" class="ml-auto text-gray-500 hover:text-gray-700 dark:text-dark-400" @click="selected = []">{{ t('adminUpstreamBilling.anomalies.clear') }}</button>
         </div>
@@ -241,12 +261,14 @@
             <thead class="text-xs text-gray-500 dark:text-dark-400">
               <tr class="border-b border-gray-100 dark:border-dark-700">
                 <th class="w-10 px-5 py-2.5"><input type="checkbox" class="rounded" :aria-label="t('adminUpstreamBilling.anomalies.selectAll')" :checked="allSelected" @change="toggleAll" /></th>
+                <th class="px-3 py-2.5 text-left font-medium">{{ t('adminUpstreamBilling.anomalies.status') }}</th>
                 <th class="px-3 py-2.5 text-left font-medium">{{ t('adminUpstreamBilling.anomalies.time') }}</th>
+                <th class="px-3 py-2.5 text-left font-medium">{{ t('adminUpstreamBilling.anomalies.account') }}</th>
+                <th class="px-3 py-2.5 text-left font-medium">{{ t('adminUpstreamBilling.anomalies.userId') }}</th>
                 <th class="px-3 py-2.5 text-left font-medium">{{ t('adminUpstreamBilling.anomalies.what') }}</th>
                 <th class="px-3 py-2.5 text-left font-medium">{{ t('adminUpstreamBilling.anomalies.usage') }}</th>
                 <th class="px-3 py-2.5 text-right font-medium">{{ t('adminUpstreamBilling.anomalies.upstreamCost') }}</th>
                 <th class="px-3 py-2.5 text-right font-medium">{{ t('adminUpstreamBilling.anomalies.waived') }}</th>
-                <th class="px-5 py-2.5 text-right font-medium">{{ t('adminUpstreamBilling.anomalies.status') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -257,10 +279,17 @@
                   @click="toggleRow(a.id)"
                 >
                   <td class="px-5 py-3" @click.stop><input v-model="selected" type="checkbox" class="rounded" :aria-label="t('adminUpstreamBilling.anomalies.selectRow', { id: a.id })" :value="a.id" /></td>
+                  <td class="whitespace-nowrap px-3 py-3">
+                    <div class="flex items-center gap-2">
+                      <span class="inline-flex rounded-full px-2 py-0.5 text-xs font-medium" :class="statusChip(a.status)">{{ t(`adminUpstreamBilling.filter.${a.status}`) }}</span>
+                      <button type="button" class="btn btn-secondary btn-sm" @click.stop="openHandling(a)">{{ t('adminUpstreamBilling.handling.title') }}</button>
+                    </div>
+                  </td>
                   <td class="whitespace-nowrap px-3 py-3 tabular-nums text-gray-600 dark:text-dark-300">
                     {{ shortTime(a.created_at) }}
-                    <div class="text-xs text-gray-400 dark:text-dark-500">{{ a.account_name || `#${a.account_id}` }}</div>
                   </td>
+                  <td class="px-3 py-3 text-xs text-gray-600 dark:text-dark-400">{{ a.account_name || `#${a.account_id}` }}</td>
+                  <td class="px-3 py-3 text-xs tabular-nums text-gray-600 dark:text-dark-400">{{ a.user_id || '—' }}</td>
                   <td class="px-3 py-3">
                     <div class="flex items-start gap-2">
                       <span class="mt-1.5 h-2 w-2 shrink-0 rounded-full" :class="kindDot(a.kind)"></span>
@@ -273,13 +302,10 @@
                   <td class="whitespace-nowrap px-3 py-3 text-xs text-gray-500 dark:text-dark-400">{{ usageSummary(a) }}</td>
                   <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums text-gray-800 dark:text-dark-200">{{ a.estimated_upstream_cost == null ? '—' : formatMoney(a.estimated_upstream_cost, 4) }}</td>
                   <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums" :class="a.waived_downstream_cost > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-400'">{{ a.waived_downstream_cost > 0 ? formatMoney(a.waived_downstream_cost, 4) : '—' }}</td>
-                  <td class="whitespace-nowrap px-5 py-3 text-right">
-                    <span class="inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium" :class="statusChip(a.status)">{{ t(`adminUpstreamBilling.filter.${a.status}`) }}</span>
-                  </td>
                 </tr>
                 <tr v-if="openRows.has(a.id)" class="bg-gray-50/60 dark:bg-dark-900/30">
                   <td></td>
-                  <td colspan="6" class="px-3 pb-4 pt-1">
+                  <td colspan="8" class="px-3 pb-4 pt-1">
                     <div class="grid gap-3 text-xs sm:grid-cols-2">
                       <div>
                         <p class="text-gray-400 dark:text-dark-500">{{ t('adminUpstreamBilling.anomalies.requestId') }}</p>
@@ -289,7 +315,8 @@
                         <p class="text-gray-400 dark:text-dark-500">{{ t('adminUpstreamBilling.anomalies.upstreamRequestId') }}</p>
                         <p class="mt-0.5 break-all font-mono text-gray-700 dark:text-dark-300">{{ a.upstream_request_id || '—' }}</p>
                       </div>
-                      <p v-if="a.detail || a.note" class="text-gray-500 sm:col-span-2 dark:text-dark-400">{{ a.note || a.detail }}</p>
+                      <p v-if="a.detail" class="break-words text-gray-500 sm:col-span-2 dark:text-dark-400">{{ a.detail }}</p>
+                      <p v-if="a.note" class="break-words text-gray-700 sm:col-span-2 dark:text-dark-300">{{ t('adminUpstreamBilling.handling.note') }} · {{ a.note }}</p>
                     </div>
                     <button type="button" class="mt-2 inline-flex items-center gap-1 text-xs font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400" @click.stop="copyIds(a)">
                       <Icon name="copy" size="xs" />
@@ -311,7 +338,89 @@
         </div>
       </div>
     </section>
+    </div>
 
+    <BaseDialog :show="shareOpen" :title="t('adminUpstreamBilling.share.title')" width="wide" @close="shareOpen = false">
+      <fieldset class="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+        <label v-for="field in shareFields" :key="field" class="inline-flex items-center gap-2">
+          <input v-model="shareColumns" :value="field" type="checkbox" class="rounded" :disabled="shareColumns.length === 1 && shareColumns.includes(field)" />
+          {{ t(`adminUpstreamBilling.share.fields.${field}`) }}
+        </label>
+      </fieldset>
+      <section class="overflow-hidden rounded-lg border border-gray-200 bg-white text-gray-900 dark:border-dark-700 dark:bg-dark-900 dark:text-dark-100">
+        <h4 class="border-b border-gray-200 px-3 py-3 text-sm font-semibold dark:border-dark-700">{{ t('adminUpstreamBilling.share.heading') }}</h4>
+        <table class="w-full table-fixed text-left text-xs sm:text-sm">
+          <thead class="bg-gray-50 text-gray-600 dark:bg-dark-800 dark:text-dark-300">
+            <tr>
+              <th v-for="field in visibleShareFields" :key="field" scope="col" class="break-words px-2 py-2 font-medium sm:px-3">{{ t(`adminUpstreamBilling.share.fields.${field}`) }}</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-gray-100 dark:divide-dark-800">
+            <tr v-for="(row, index) in shareRows" :key="index">
+              <td v-for="field in visibleShareFields" :key="field" class="break-words px-2 py-2 align-top tabular-nums sm:px-3">{{ row[field] }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+      <template #footer>
+        <span class="mr-auto text-xs text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.share.count', { count: shareRows.length }) }}</span>
+        <button type="button" class="btn btn-secondary" @click="shareOpen = false">{{ t('common.close') }}</button>
+      </template>
+    </BaseDialog>
+
+    <BaseDialog
+      :show="handlingIds.length > 0"
+      :title="t(handlingIds.length > 1 ? 'adminUpstreamBilling.handling.batch' : 'adminUpstreamBilling.handling.title')"
+      :show-close-button="!handlingSaving"
+      :close-on-escape="!handlingSaving"
+      @close="handlingIds = []"
+    >
+      <form id="upstream-billing-handling" class="space-y-4" @submit.prevent="saveHandling">
+        <label class="block">
+          <span class="input-label">{{ t('adminUpstreamBilling.anomalies.status') }}</span>
+          <select v-model="handlingStatus" class="input" required :disabled="handlingSaving">
+            <option disabled value="">{{ t('adminUpstreamBilling.handling.selectStatus') }}</option>
+            <option v-for="status in handlingStatuses" :key="status" :value="status">{{ t(`adminUpstreamBilling.filter.${status}`) }}</option>
+          </select>
+        </label>
+        <label class="block">
+          <span class="input-label">{{ t('adminUpstreamBilling.handling.note') }}</span>
+          <textarea v-model="handlingNote" class="input" rows="3" :disabled="handlingSaving" />
+        </label>
+        <p class="text-sm text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.handling.effect') }}</p>
+        <p v-if="handlingError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ handlingError }}</p>
+      </form>
+      <template #footer>
+        <button type="button" class="btn btn-secondary" :disabled="handlingSaving" @click="handlingIds = []">{{ t('common.cancel') }}</button>
+        <button type="submit" form="upstream-billing-handling" class="btn btn-primary" :disabled="!handlingStatus || handlingSaving">{{ t(handlingSaving ? 'common.saving' : 'common.save') }}</button>
+      </template>
+    </BaseDialog>
+
+    <BaseDialog
+      :show="policyOpen"
+      :title="t('adminUpstreamBilling.policy.title')"
+      :show-close-button="!policySaving"
+      :close-on-escape="!policySaving"
+      @close="policyOpen = false"
+    >
+      <p class="text-sm text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.policy.scope') }}</p>
+      <form id="upstream-billing-policy" class="mt-4 space-y-3" @submit.prevent="savePolicy">
+        <p v-if="policyLoading" class="text-sm text-gray-500 dark:text-dark-400" role="status">{{ t('common.loading') }}</p>
+        <fieldset v-else-if="policy" class="divide-y divide-gray-100 dark:divide-dark-700" :disabled="policySaving">
+          <label v-for="key in policyOptions" :key="key" class="flex items-start gap-3 py-3">
+            <input v-model="policy[key]" type="checkbox" class="mt-0.5 shrink-0 rounded" />
+            <span class="text-sm text-gray-900 dark:text-dark-100">{{ t(`adminUpstreamBilling.policy.${key}`) }}</span>
+          </label>
+        </fieldset>
+        <p v-if="policy" class="text-xs text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.policy.effect') }}</p>
+        <p v-if="policyError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ policyError }}</p>
+      </form>
+      <template #footer>
+        <button type="button" class="btn btn-secondary" :disabled="policySaving" @click="policyOpen = false">{{ t('common.cancel') }}</button>
+        <button v-if="!policy && policyError" type="button" class="btn btn-primary" @click="openPolicy">{{ t('adminUpstreamBilling.policy.retry') }}</button>
+        <button v-else type="submit" form="upstream-billing-policy" class="btn btn-primary" :disabled="!policy || policyLoading || policySaving">{{ t(policySaving ? 'common.saving' : 'common.save') }}</button>
+      </template>
+    </BaseDialog>
   </div>
 </template>
 
@@ -319,10 +428,12 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
+import BaseDialog from '@/components/common/BaseDialog.vue'
 import { adminAPI } from '@/api'
 import { useAppStore } from '@/stores'
 import type {
   AutoPauseProbeStatus,
+  ClientDisconnectBillingPolicy,
   UpstreamBillingAnomaly,
   UpstreamBillingAnomalySummary,
   UpstreamBillingReconciliation
@@ -339,7 +450,20 @@ const ranges = [
   { days: 30, label: 'adminUpstreamBilling.range.d30' }
 ]
 const statusFilters: StatusFilter[] = ['open', 'disputed', 'resolved', 'ignored', 'all']
-const bulkActions = ['disputed', 'resolved', 'ignored', 'open'] as const
+const handlingStatuses = ['open', 'disputed', 'resolved', 'ignored'] as const
+type HandlingStatus = (typeof handlingStatuses)[number]
+const handlingIds = ref<number[]>([])
+const handlingStatus = ref<HandlingStatus | ''>('')
+const handlingNote = ref('')
+const handlingSaving = ref(false)
+const handlingError = ref('')
+
+const policyOptions = ['waive_before_content', 'waive_unverified_output', 'waive_verified_output'] as const
+const policy = ref<ClientDisconnectBillingPolicy | null>(null)
+const policyOpen = ref(false)
+const policyLoading = ref(false)
+const policySaving = ref(false)
+const policyError = ref('')
 const pageSize = 30
 const views = ['accounts', 'anomalies'] as const
 const activeView = ref<(typeof views)[number]>('accounts')
@@ -357,6 +481,15 @@ const anomalies = ref<UpstreamBillingAnomaly[]>([])
 const statusFilter = ref<StatusFilter>('open')
 const statusCounts = reactive<Partial<Record<StatusFilter, number>>>({})
 const accountFilter = ref(0)
+const kindFilter = ref('')
+const userFilterInput = ref('')
+const userFilter = ref('')
+const shareFields = ['time', 'model', 'reason', 'waived'] as const
+type ShareField = (typeof shareFields)[number]
+const shareOpen = ref(false)
+const shareColumns = ref<ShareField[]>([...shareFields])
+const visibleShareFields = computed(() => shareFields.filter((field) => shareColumns.value.includes(field)))
+const shareRows = ref<Record<ShareField, string>[]>([])
 const selected = ref<number[]>([])
 const expanded = reactive(new Set<number>())
 const openRows = reactive(new Set<number>())
@@ -457,8 +590,10 @@ const KIND_DOTS: Record<string, string> = {
   waived_upstream_incomplete: 'bg-red-400',
   waived_client_gone: 'bg-amber-400',
   waived_unverified_usage: 'bg-amber-400',
+  waived_verified_usage: 'bg-amber-400',
   upstream_error_event: 'bg-violet-400'
 }
+const anomalyKinds = Object.keys(KIND_DOTS)
 
 function kindDot(kind: string) {
   return KIND_DOTS[kind] ?? 'bg-gray-300'
@@ -521,8 +656,15 @@ function anomalyParams() {
   return {
     ...dateRange(),
     account_id: accountFilter.value || undefined,
+    user_id: userFilter.value || undefined,
+    kind: kindFilter.value || undefined,
     status: statusFilter.value === 'all' ? undefined : statusFilter.value
   }
+}
+
+function applyUserFilter() {
+  userFilter.value = userFilterInput.value
+  void reloadAnomalies()
 }
 
 function errorMessage(err: unknown) {
@@ -634,14 +776,56 @@ async function runOne(accountId: number) {
   }
 }
 
-async function setStatus(status: (typeof bulkActions)[number]) {
-  if (selected.value.length === 0) return
+function openHandling(anomaly?: UpstreamBillingAnomaly) {
+  handlingStatus.value = handlingStatuses.find((status) => status === anomaly?.status) ?? ''
+  handlingNote.value = anomaly?.note || ''
+  handlingError.value = ''
+  handlingIds.value = anomaly ? [anomaly.id] : [...selected.value]
+}
+
+async function saveHandling() {
+  if (!handlingIds.value.length || !handlingStatus.value || handlingSaving.value) return
+  handlingSaving.value = true
+  handlingError.value = ''
   try {
-    const res = await adminAPI.upstreamBilling.updateAnomalyStatus(selected.value, status)
+    const res = await adminAPI.upstreamBilling.updateAnomalyStatus(handlingIds.value, handlingStatus.value, handlingNote.value.trim())
     appStore.showSuccess(t('adminUpstreamBilling.anomalies.updated', { count: res.updated }))
-    await reloadAnomalies()
+    handlingIds.value = []
+    await loadAll()
   } catch (err) {
-    appStore.showError(errorMessage(err))
+    handlingError.value = errorMessage(err)
+  } finally {
+    handlingSaving.value = false
+  }
+}
+
+async function openPolicy() {
+  policyOpen.value = true
+  if (policyLoading.value) return
+  policy.value = null
+  policyError.value = ''
+  policyLoading.value = true
+  try {
+    policy.value = await adminAPI.upstreamBilling.getClientDisconnectPolicy()
+  } catch (err) {
+    policyError.value = errorMessage(err)
+  } finally {
+    policyLoading.value = false
+  }
+}
+
+async function savePolicy() {
+  if (!policy.value || policySaving.value) return
+  policySaving.value = true
+  policyError.value = ''
+  try {
+    await adminAPI.upstreamBilling.setClientDisconnectPolicy({ ...policy.value })
+    policyOpen.value = false
+    appStore.showSuccess(t('adminUpstreamBilling.policy.saved'))
+  } catch (err) {
+    policyError.value = errorMessage(err)
+  } finally {
+    policySaving.value = false
   }
 }
 
@@ -662,6 +846,17 @@ function csvCell(v: unknown) {
   let s = v == null ? '' : String(v)
   if (typeof v === 'string' && /^[\s]*[=+@-]|^[\r\n\t]/.test(s)) s = `'${s}`
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+}
+
+function openShare() {
+  const rows = selected.value.length ? anomalies.value.filter((a) => selected.value.includes(a.id)) : anomalies.value
+  shareRows.value = rows.map((a) => ({
+    time: shortTime(a.created_at),
+    model: a.model || '—',
+    reason: t(`adminUpstreamBilling.share.reasons.${anomalyKinds.includes(a.kind) ? a.kind : 'other'}`),
+    waived: a.waived_downstream_cost > 0 ? formatMoney(a.waived_downstream_cost, 4) : '—'
+  }))
+  shareOpen.value = true
 }
 
 function exportCsv() {

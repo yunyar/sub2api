@@ -66,6 +66,9 @@ func anomalyWhere(f service.UpstreamBillingAnomalyFilter) (string, []any) {
 	if f.AccountID != nil {
 		add("account_id = $%d", *f.AccountID)
 	}
+	if f.UserID != nil {
+		add("user_id = $%d", *f.UserID)
+	}
 	if f.Kind != "" {
 		add("kind = $%d", f.Kind)
 	}

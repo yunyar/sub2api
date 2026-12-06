@@ -439,7 +439,6 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	var firstTokenMs *int
 	clientDisconnected := false
 	contentDelivered := false
-	billNoContent := s.cfg != nil && s.cfg.Gateway.BillIncompleteStreamWithoutContent
 	sawTerminalEvent := false
 
 	scanner := bufio.NewScanner(resp.Body)
@@ -532,7 +531,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	clientModel := compositeClientModel(ctx, "")
 
 	for {
-		if clientDisconnected && !contentDelivered && !billNoContent {
+		if clientDisconnected && !contentDelivered && s.waiveDisconnectBeforeContent(ctx) {
 			logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Client disconnected before any content was delivered, stop draining upstream: account=%d", account.ID)
 			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: true}, errClientGoneBeforeContent
 		}
@@ -570,7 +569,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				if clientDisconnected {
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: true}, fmt.Errorf("stream usage incomplete after disconnect: %w", ev.err)
 				}
-				if errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
+				if c.Request.Context().Err() != nil && (errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded)) {
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: true}, fmt.Errorf("stream usage incomplete: %w", ev.err)
 				}
 				if errors.Is(ev.err, bufio.ErrTooLong) {

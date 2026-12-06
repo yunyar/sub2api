@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"strings"
 	"time"
 
@@ -895,16 +896,30 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		addCacheStorageToAccountStatsCost(usageLog, cacheStorageCost)
 	}
 
-	// 流未正常完成（上游原因中断 / 客户端在收到内容前离开）：不向下游扣费，
-	// 仍写入 usage_log（actual_cost=0，保留标准成本用于账号成本与上游对账），并进入上游扣费异常台账。
-	if shouldWaiveDownstreamBilling(s.cfg, result) {
+	var billingPolicy *ClientDisconnectBillingPolicy
+	if result.ClientDisconnect {
+		billingPolicy = s.settingService.clientDisconnectBillingPolicy(ctx)
+	}
+	waiveReason, inputOnly := resolveStreamDisconnectBilling(s.cfg, result, billingPolicy)
+	billedCost := cost
+	waivedCost := 0.0
+	if inputOnly {
+		billedCost = streamDisconnectInputCost(cost, multiplier)
+		if billedCost.ActualCost <= 0 {
+			waiveReason = result.DownstreamBillingWaiveReason
+		} else {
+			waivedCost = usageLog.ActualCost - billedCost.ActualCost
+			usageLog.ActualCost = billedCost.ActualCost
+		}
+	}
+	if waiveReason != "" {
 		waived := usageLog.ActualCost
 		usageLog.ActualCost = 0
-		usageLog.StreamBillingWaiveReason = optionalTrimmedStringPtr(result.DownstreamBillingWaiveReason)
-		s.recordWaivedUsageAnomaly(ctx, result, usageLog, account, waived)
+		usageLog.StreamBillingWaiveReason = optionalTrimmedStringPtr(waiveReason)
+		s.recordWaivedUsageAnomaly(ctx, result, usageLog, account, waiveReason, waived)
 		logger.FromContext(ctx).Warn("gateway.downstream_billing_waived",
 			zap.Int64("account_id", account.ID),
-			zap.String("reason", result.DownstreamBillingWaiveReason),
+			zap.String("reason", waiveReason),
 			zap.Float64("waived_actual_cost", waived),
 			zap.String("stream_error", result.StreamFailureDetail),
 		)
@@ -930,8 +945,8 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		}
 	}
 	requestID := usageLog.RequestID
-	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
-		Cost:                       cost,
+	applied, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
+		Cost:                       billedCost,
 		User:                       user,
 		APIKey:                     apiKey,
 		Account:                    account,
@@ -949,22 +964,49 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
 		return billingErr
 	}
+	if applied && waivedCost > 0 {
+		s.recordWaivedUsageAnomaly(ctx, result, usageLog, account, result.DownstreamBillingWaiveReason, waivedCost)
+	}
 	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
 
 	return nil
 }
 
-// shouldWaiveDownstreamBilling 判定本次结果是否向下游免扣。
-// gateway.bill_incomplete_stream_without_content=true 时恢复旧行为：客户端在收到内容前离开也照常计费。
-func shouldWaiveDownstreamBilling(cfg *config.Config, result *ForwardResult) bool {
-	if result == nil || !result.DownstreamBillingWaived {
-		return false
+func resolveStreamDisconnectBilling(cfg *config.Config, result *ForwardResult, policy *ClientDisconnectBillingPolicy) (waiveReason string, inputOnly bool) {
+	if result.DownstreamBillingWaived {
+		switch result.DownstreamBillingWaiveReason {
+		case StreamBillingWaiveClientGoneBeforeContent:
+			if policy != nil {
+				if !policy.WaiveBeforeContent {
+					return "", true
+				}
+			} else if !defaultClientDisconnectBillingPolicy(cfg).WaiveBeforeContent {
+				return "", false // Preserve the legacy YAML override until the administrator saves a policy.
+			}
+		case StreamBillingWaiveUnverifiedDeliveredUsage:
+			if policy != nil && !policy.WaiveUnverifiedOutput {
+				return "", true
+			}
+		}
+		return result.DownstreamBillingWaiveReason, false
 	}
-	if cfg != nil && cfg.Gateway.BillIncompleteStreamWithoutContent &&
-		result.DownstreamBillingWaiveReason == StreamBillingWaiveClientGoneBeforeContent {
-		return false
+	if policy != nil && policy.WaiveVerifiedOutput && result.Stream && result.ClientDisconnect &&
+		result.DeliveredOutputTokens != nil && *result.DeliveredOutputTokens == result.Usage.OutputTokens {
+		return StreamBillingWaiveVerifiedDeliveredUsage, false
 	}
-	return true
+	return "", false
+}
+
+// Preserve upstream usage and standard cost in the log. Only the verified input
+// and cache components of token pricing can enter the downstream debit.
+func streamDisconnectInputCost(cost *CostBreakdown, multiplier float64) *CostBreakdown {
+	limited := &CostBreakdown{}
+	if cost == nil || (cost.BillingMode != "" && cost.BillingMode != string(BillingModeToken)) {
+		return limited
+	}
+	limited.TotalCost = math.Max(0, math.Min(cost.TotalCost, cost.InputCost+cost.CacheCreationCost+cost.CacheReadCost))
+	limited.ActualCost = math.Max(0, math.Min(cost.ActualCost, limited.TotalCost*multiplier))
+	return limited
 }
 
 // recordUsageMultipliers 返回 token / 图片售价倍率（用户专属 > 分组默认 > 系统默认，token 倍率叠加高峰因子）

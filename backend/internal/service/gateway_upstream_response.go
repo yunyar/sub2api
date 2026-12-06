@@ -744,6 +744,7 @@ const (
 	// StreamBillingWaiveClientGoneBeforeContent 客户端在收到任何内容前断开（如首包等待超时），下游不扣费。
 	StreamBillingWaiveClientGoneBeforeContent  = "client_gone_before_content"
 	StreamBillingWaiveUnverifiedDeliveredUsage = "client_gone_unverified_usage"
+	StreamBillingWaiveVerifiedDeliveredUsage   = "client_gone_verified_usage"
 )
 
 // errClientGoneBeforeContent 表示客户端在收到任何内容前已断开，网关停止读取上游，不再为无人接收的响应计费。
@@ -1000,7 +1001,6 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	clientModel := compositeClientModel(ctx, "")
 	clientDisconnected := false // 客户端断开标志，断开后继续读取上游以获取完整usage
 	contentDelivered := false   // 是否已向客户端成功写出过内容事件
-	billNoContent := s.cfg != nil && s.cfg.Gateway.BillIncompleteStreamWithoutContent
 	toolNameRestorer := newToolNameStreamRestorer(toolNameRewriteFromContext(c))
 	sawTerminalEvent := false
 	useNoopDeltaKeepalive := c != nil && c.Request != nil && shouldUseClaudeCodeNoopDeltaKeepalive(c.GetHeader("User-Agent"))
@@ -1253,7 +1253,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	}
 
 	for {
-		if clientDisconnected && !contentDelivered && !billNoContent {
+		if clientDisconnected && !contentDelivered && s.waiveDisconnectBeforeContent(ctx) {
 			// 客户端在收到任何内容前已经离开（例如首包等待超时）：不再为无人接收的
 			// 响应继续读取上游，也不向下游计费；已观测 usage 进入上游异常台账。
 			logger.LegacyPrintf("service.gateway", "Client disconnected before any content was delivered, stop draining upstream: account=%d", account.ID)
@@ -1281,7 +1281,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: clientDisconnected}, nil
 				}
 				// 检测 context 取消（客户端断开会导致 context 取消，进而影响上游读取）
-				if errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
+				if c.Request.Context().Err() != nil && (errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded)) {
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: true}, fmt.Errorf("stream usage incomplete: %w", ev.err)
 				}
 				// 客户端已通过写入失败检测到断开，上游也出错了，返回已收集的 usage

@@ -66,12 +66,29 @@ export interface AutoPauseProbeStatus {
 
 export interface AnomalyQuery {
   account_id?: number
+  user_id?: string
   kind?: string
   status?: string
   start_date?: string
   end_date?: string
   page?: number
   page_size?: number
+}
+
+export interface ClientDisconnectBillingPolicy {
+  waive_before_content: boolean
+  waive_unverified_output: boolean
+  waive_verified_output: boolean
+}
+
+export async function getClientDisconnectPolicy(): Promise<ClientDisconnectBillingPolicy> {
+  const { data } = await apiClient.get<ClientDisconnectBillingPolicy>('/admin/upstream-billing/client-disconnect-policy')
+  return data
+}
+
+export async function setClientDisconnectPolicy(policy: ClientDisconnectBillingPolicy): Promise<ClientDisconnectBillingPolicy> {
+  const { data } = await apiClient.put<ClientDisconnectBillingPolicy>('/admin/upstream-billing/client-disconnect-policy', policy)
+  return data
 }
 
 export async function listAnomalies(params: AnomalyQuery): Promise<PaginatedResponse<UpstreamBillingAnomaly>> {
@@ -105,6 +122,8 @@ export async function listAutoPause(): Promise<AutoPauseProbeStatus[]> {
 }
 
 export const upstreamBillingAPI = {
+  getClientDisconnectPolicy,
+  setClientDisconnectPolicy,
   listAnomalies,
   summarizeAnomalies,
   updateAnomalyStatus,

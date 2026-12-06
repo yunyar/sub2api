@@ -61,10 +61,13 @@ export default {
       title: '异常请求明细',
       subtitle: '这些请求失败了，我们没向用户收费；上游可能已经扣了我们的钱',
       empty: '没有异常请求',
-      emptyHint: '当前筛选条件下没有需要处理的请求。',
+      emptyHint: '当前筛选条件下没有异常记录。',
       allAccounts: '全部上游账号',
+      allKinds: '全部异常类型',
       time: '时间',
       account: '上游账号',
+      userId: '客户 ID',
+      filterUser: '筛选',
       what: '发生了什么',
       usage: '上游计量',
       upstreamCost: '上游可能扣',
@@ -91,16 +94,42 @@ export default {
       ignored: '已忽略',
       all: '全部'
     },
-    action: {
-      disputed: '标记为已申诉',
-      resolved: '标记为已解决',
-      ignored: '忽略',
-      open: '重新打开'
+    handling: {
+      title: '处理',
+      batch: '批量处理',
+      selectStatus: '选择处理状态',
+      note: '处理备注',
+      effect: '保存仅更新对账状态和备注，不会调整客户余额或自动提交申诉。'
+    },
+    share: {
+      title: '客户截图预览',
+      heading: '客户对账明细',
+      count: '本次预览 {count} 条',
+      fields: { time: '时间', model: '模型', reason: '情况', waived: '免扣金额' },
+      reasons: {
+        waived_upstream_incomplete: '回复中途结束',
+        waived_client_gone: '收到回复前断开',
+        waived_unverified_usage: '回复途中断开，输出量无法核实',
+        waived_verified_usage: '回复途中断开',
+        upstream_error_event: '请求失败',
+        other: '请求异常'
+      }
+    },
+    policy: {
+      title: '断流免扣设置',
+      scope: '适用于 Claude Messages 流式请求的客户断开记录。勾选后，该情形全额免扣。',
+      waive_before_content: '尚未收到内容就断开',
+      waive_unverified_output: '收到部分内容后断开，输出量无法核实',
+      waive_verified_output: '断开前的输出量可核实',
+      effect: '取消前两项时仅计已记录的输入和缓存费用。设置适用于之后结算的请求，上游主动中断或报错仍免扣。',
+      retry: '重新加载',
+      saved: '已保存断流免扣设置'
     },
     kind: {
       waived_upstream_incomplete: '上游中途断开，用户没收到完整回复',
       waived_client_gone: '用户等不及先断开了，还没收到任何内容',
-      waived_unverified_usage: '客户中途断开，输出量无法核实，已免扣',
+      waived_unverified_usage: '客户中途断开，输出量无法核实',
+      waived_verified_usage: '客户断开，已免扣可核实的用量',
       upstream_error_event: '上游返回错误（如余额不足），请求失败'
     },
     usage: {

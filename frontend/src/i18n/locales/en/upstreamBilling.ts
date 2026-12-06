@@ -63,8 +63,11 @@ export default {
       empty: 'No failed requests',
       emptyHint: 'Nothing needs attention for the current filter.',
       allAccounts: 'All upstream accounts',
+      allKinds: 'All anomaly types',
       time: 'Time',
       account: 'Upstream account',
+      userId: 'Customer ID',
+      filterUser: 'Apply filter',
       what: 'What happened',
       usage: 'Upstream usage',
       upstreamCost: 'Upstream may charge',
@@ -91,14 +94,40 @@ export default {
       ignored: 'Ignored',
       all: 'All'
     },
-    action: {
-      disputed: 'Mark disputed',
-      resolved: 'Mark resolved',
-      ignored: 'Ignore',
-      open: 'Reopen'
+    handling: {
+      title: 'Review',
+      batch: 'Review selected',
+      selectStatus: 'Select a status',
+      note: 'Review note',
+      effect: 'Saving updates the audit status and note only. It does not adjust customer balances or send a dispute.'
+    },
+    share: {
+      title: 'Customer screenshot preview',
+      heading: 'Customer billing review',
+      count: '{count} record(s) in this preview',
+      fields: { time: 'Time', model: 'Model', reason: 'Reason', waived: 'Amount waived' },
+      reasons: {
+        waived_upstream_incomplete: 'Response ended early',
+        waived_client_gone: 'Disconnected before receiving a response',
+        waived_unverified_usage: 'Disconnected mid-response, output usage unverified',
+        waived_verified_usage: 'Disconnected mid-response',
+        upstream_error_event: 'Request failed',
+        other: 'Request anomaly'
+      }
+    },
+    policy: {
+      title: 'Disconnect waivers',
+      scope: 'Applies to client disconnects on Claude Messages streams. Selected cases are waived in full.',
+      waive_before_content: 'Disconnected before any content arrived',
+      waive_unverified_output: 'Disconnected after receiving some content, with unverified output usage',
+      waive_verified_output: 'Disconnected with verified delivered output usage',
+      effect: 'Clearing either of the first two options bills only recorded input and cache usage. The policy applies to future billing. Upstream interruptions and errors are still waived.',
+      retry: 'Reload',
+      saved: 'Disconnect waiver settings saved'
     },
     kind: {
       waived_unverified_usage: 'Client disconnected; unverifiable output was waived',
+      waived_verified_usage: 'Client disconnected; verified usage was waived',
       waived_upstream_incomplete: 'Upstream dropped mid-stream; user did not get a full reply',
       waived_client_gone: 'User gave up before receiving any content',
       upstream_error_event: 'Upstream returned an error (e.g. out of balance)'

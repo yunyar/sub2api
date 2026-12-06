@@ -775,6 +775,8 @@ func registerScheduledTestRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 func registerUpstreamBillingAuditRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	g := admin.Group("/upstream-billing")
 	{
+		g.GET("/client-disconnect-policy", h.Admin.UpstreamBillingAudit.GetClientDisconnectBillingPolicy)
+		g.PUT("/client-disconnect-policy", h.Admin.UpstreamBillingAudit.SetClientDisconnectBillingPolicy)
 		g.GET("/anomalies", h.Admin.UpstreamBillingAudit.ListAnomalies)
 		g.GET("/anomalies/summary", h.Admin.UpstreamBillingAudit.SummarizeAnomalies)
 		g.POST("/anomalies/status", h.Admin.UpstreamBillingAudit.UpdateAnomalyStatus)

@@ -14,10 +14,42 @@ import (
 type UpstreamBillingAuditHandler struct {
 	audit     *service.UpstreamBillingAuditService
 	autoPause *service.AccountAutoPauseProbeService
+	settings  *service.SettingService
 }
 
-func NewUpstreamBillingAuditHandler(audit *service.UpstreamBillingAuditService, autoPause *service.AccountAutoPauseProbeService) *UpstreamBillingAuditHandler {
-	return &UpstreamBillingAuditHandler{audit: audit, autoPause: autoPause}
+func NewUpstreamBillingAuditHandler(audit *service.UpstreamBillingAuditService, autoPause *service.AccountAutoPauseProbeService, settings *service.SettingService) *UpstreamBillingAuditHandler {
+	return &UpstreamBillingAuditHandler{audit: audit, autoPause: autoPause, settings: settings}
+}
+
+func (h *UpstreamBillingAuditHandler) GetClientDisconnectBillingPolicy(c *gin.Context) {
+	policy, err := h.settings.GetClientDisconnectBillingPolicy(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, policy)
+}
+
+func (h *UpstreamBillingAuditHandler) SetClientDisconnectBillingPolicy(c *gin.Context) {
+	var req struct {
+		WaiveBeforeContent    *bool `json:"waive_before_content" binding:"required"`
+		WaiveUnverifiedOutput *bool `json:"waive_unverified_output" binding:"required"`
+		WaiveVerifiedOutput   *bool `json:"waive_verified_output" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "all three waiver settings must be provided")
+		return
+	}
+	policy := service.ClientDisconnectBillingPolicy{
+		WaiveBeforeContent:    *req.WaiveBeforeContent,
+		WaiveUnverifiedOutput: *req.WaiveUnverifiedOutput,
+		WaiveVerifiedOutput:   *req.WaiveVerifiedOutput,
+	}
+	if err := h.settings.SetClientDisconnectBillingPolicy(c.Request.Context(), policy); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, policy)
 }
 
 func parseOptionalInt64(c *gin.Context, key string) (*int64, bool) {
@@ -58,11 +90,15 @@ func (h *UpstreamBillingAuditHandler) anomalyFilter(c *gin.Context) (service.Ups
 	if !ok {
 		return f, false
 	}
+	userID, ok := parseOptionalInt64(c, "user_id")
+	if !ok {
+		return f, false
+	}
 	start, end, ok := parseDateRange(c)
 	if !ok {
 		return f, false
 	}
-	f.AccountID = accountID
+	f.AccountID, f.UserID = accountID, userID
 	f.Start, f.End = start, end
 	f.Kind = strings.TrimSpace(c.Query("kind"))
 	f.Status = strings.TrimSpace(c.Query("status"))

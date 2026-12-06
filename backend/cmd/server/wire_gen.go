@@ -279,7 +279,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	upstreamBillingAuditRepository := repository.NewUpstreamBillingAuditRepository(db)
 	upstreamBillingAuditService := service.ProvideUpstreamBillingAuditService(upstreamBillingAuditRepository, accountRepository, accountTestService, rateLimitService, configConfig)
 	accountAutoPauseProbeService := service.ProvideAccountAutoPauseProbeService(rateLimitService, accountRepository, accountTestService)
-	upstreamBillingAuditHandler := admin.NewUpstreamBillingAuditHandler(upstreamBillingAuditService, accountAutoPauseProbeService)
+	upstreamBillingAuditHandler := admin.NewUpstreamBillingAuditHandler(upstreamBillingAuditService, accountAutoPauseProbeService, settingService)
 	channelHandler := admin.NewChannelHandler(channelService, billingService, pricingService)
 	channelMonitorHandler := admin.NewChannelMonitorHandler(channelMonitorService)
 	channelMonitorRequestTemplateRepository := repository.NewChannelMonitorRequestTemplateRepository(client, db)

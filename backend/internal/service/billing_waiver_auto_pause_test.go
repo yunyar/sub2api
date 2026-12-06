@@ -71,12 +71,120 @@ func TestPartialStreamUsage_ClientCancelRequiresVerifiedOutput(t *testing.T) {
 func TestShouldWaiveDownstreamBilling_LegacySwitch(t *testing.T) {
 	gone := &ForwardResult{DownstreamBillingWaived: true, DownstreamBillingWaiveReason: StreamBillingWaiveClientGoneBeforeContent}
 	upstream := &ForwardResult{DownstreamBillingWaived: true, DownstreamBillingWaiveReason: StreamBillingWaiveUpstreamIncomplete}
-	require.True(t, shouldWaiveDownstreamBilling(nil, gone))
+	reason, inputOnly := resolveStreamDisconnectBilling(nil, gone, nil)
+	require.Equal(t, StreamBillingWaiveClientGoneBeforeContent, reason)
+	require.False(t, inputOnly)
+
 	legacy := &config.Config{Gateway: config.GatewayConfig{BillIncompleteStreamWithoutContent: true}}
-	require.False(t, shouldWaiveDownstreamBilling(legacy, gone))
-	// 上游原因的中断无论开关如何都不向下游扣费。
-	require.True(t, shouldWaiveDownstreamBilling(legacy, upstream))
-	require.False(t, shouldWaiveDownstreamBilling(nil, &ForwardResult{}))
+	reason, inputOnly = resolveStreamDisconnectBilling(legacy, gone, nil)
+	require.Empty(t, reason)
+	require.False(t, inputOnly)
+
+	reason, inputOnly = resolveStreamDisconnectBilling(legacy, upstream, &ClientDisconnectBillingPolicy{})
+	require.Equal(t, StreamBillingWaiveUpstreamIncomplete, reason)
+	require.False(t, inputOnly)
+}
+
+func TestClientDisconnectBillingPolicy(t *testing.T) {
+	ctx := context.Background()
+	repo := &panelRateLimitSettingRepo{}
+	cfg := &config.Config{Gateway: config.GatewayConfig{BillIncompleteStreamWithoutContent: true}}
+	settings := NewSettingService(repo, cfg)
+	gateway := &GatewayService{cfg: cfg, settingService: settings}
+
+	defaults, err := settings.GetClientDisconnectBillingPolicy(ctx)
+	require.NoError(t, err)
+	require.Equal(t, ClientDisconnectBillingPolicy{WaiveUnverifiedOutput: true}, defaults)
+	require.False(t, gateway.waiveDisconnectBeforeContent(ctx))
+
+	saved := ClientDisconnectBillingPolicy{WaiveBeforeContent: true, WaiveVerifiedOutput: true}
+	require.NoError(t, settings.SetClientDisconnectBillingPolicy(ctx, saved))
+	require.True(t, gateway.waiveDisconnectBeforeContent(ctx))
+	loaded := NewSettingService(repo, cfg).clientDisconnectBillingPolicy(ctx)
+	require.Equal(t, &saved, loaded)
+
+	delivered := 500
+	result := &ForwardResult{Stream: true, ClientDisconnect: true, Usage: ClaudeUsage{OutputTokens: delivered}, DeliveredOutputTokens: &delivered}
+	reason, inputOnly := resolveStreamDisconnectBilling(cfg, result, loaded)
+	require.Equal(t, StreamBillingWaiveVerifiedDeliveredUsage, reason)
+	require.False(t, inputOnly)
+	result.ClientDisconnect = false
+	reason, inputOnly = resolveStreamDisconnectBilling(cfg, result, loaded)
+	require.Empty(t, reason)
+	require.False(t, inputOnly)
+
+	result.ClientDisconnect = true
+	result.DeliveredOutputTokens = nil
+	result.DownstreamBillingWaived = true
+	result.DownstreamBillingWaiveReason = StreamBillingWaiveUnverifiedDeliveredUsage
+	reason, inputOnly = resolveStreamDisconnectBilling(cfg, result, loaded)
+	require.Empty(t, reason)
+	require.True(t, inputOnly)
+	result.DownstreamBillingWaiveReason = StreamBillingWaiveClientGoneBeforeContent
+	reason, inputOnly = resolveStreamDisconnectBilling(cfg, result, &ClientDisconnectBillingPolicy{})
+	require.Empty(t, reason)
+	require.True(t, inputOnly)
+}
+
+func TestStreamDisconnectInputCost(t *testing.T) {
+	cost := &CostBreakdown{
+		InputCost: 2, CacheCreationCost: 4, CacheReadCost: 1, OutputCost: 20,
+		TotalCost: 27, ActualCost: 54, BillingMode: string(BillingModeToken),
+	}
+	limited := streamDisconnectInputCost(cost, 2)
+	require.Equal(t, 7.0, limited.TotalCost)
+	require.Equal(t, 14.0, limited.ActualCost)
+	require.Equal(t, 54.0, cost.ActualCost)
+	cost.BillingMode = string(BillingModePerRequest)
+	require.Zero(t, streamDisconnectInputCost(cost, 2).ActualCost)
+}
+
+func TestRecordUsage_ClientDisconnectPolicyLimitsBalanceDebit(t *testing.T) {
+	for _, waive := range []bool{true, false} {
+		name := "input and cache only"
+		if waive {
+			name = "full waiver"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			cfg := &config.Config{Default: config.DefaultConfig{RateMultiplier: 2}}
+			settings := NewSettingService(&panelRateLimitSettingRepo{}, cfg)
+			require.NoError(t, settings.SetClientDisconnectBillingPolicy(ctx, ClientDisconnectBillingPolicy{
+				WaiveBeforeContent: true, WaiveUnverifiedOutput: waive,
+			}))
+			logRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+			billingRepo := &openAIRecordUsageBillingRepoStub{}
+			svc := &GatewayService{
+				cfg: cfg, settingService: settings, billingService: NewBillingService(cfg, nil),
+				usageLogRepo: logRepo, usageBillingRepo: billingRepo, deferredService: &DeferredService{},
+			}
+			result := &ForwardResult{
+				RequestID: "disconnect-test", Model: "claude-opus-4.5",
+				Stream: true, ClientDisconnect: true,
+				DownstreamBillingWaived: true, DownstreamBillingWaiveReason: StreamBillingWaiveUnverifiedDeliveredUsage,
+				Usage: ClaudeUsage{InputTokens: 100, CacheCreationInputTokens: 50, OutputTokens: 500},
+			}
+			require.NoError(t, svc.recordUsageCore(ctx, &recordUsageCoreInput{
+				Result: result, APIKey: &APIKey{ID: 2}, User: &User{ID: 1}, Account: &Account{ID: 3},
+			}))
+			log := logRepo.lastLog
+			require.NotNil(t, log)
+			require.Equal(t, 500, log.OutputTokens)
+			require.Positive(t, log.OutputCost)
+			if waive {
+				require.Zero(t, billingRepo.calls)
+				require.Zero(t, log.ActualCost)
+				require.NotNil(t, log.StreamBillingWaiveReason)
+			} else {
+				require.Equal(t, 1, billingRepo.calls)
+				expected := (log.InputCost + log.CacheCreationCost) * 2
+				require.Positive(t, expected)
+				require.InDelta(t, expected, billingRepo.lastCmd.BalanceCost, 1e-12)
+				require.InDelta(t, expected, log.ActualCost, 1e-12)
+				require.Nil(t, log.StreamBillingWaiveReason)
+			}
+		})
+	}
 }
 
 type waiverErr string

@@ -31,6 +31,7 @@ const (
 	UpstreamAnomalyWaivedIncomplete  = "waived_upstream_incomplete"
 	UpstreamAnomalyWaivedClientGone  = "waived_client_gone"
 	UpstreamAnomalyUnverifiedUsage   = "waived_unverified_usage"
+	UpstreamAnomalyVerifiedUsage     = "waived_verified_usage"
 	UpstreamAnomalyStreamErrorEvent  = "upstream_error_event"
 	UpstreamAnomalyStatusOpen        = "open"
 	UpstreamAnomalyStatusDisputed    = "disputed"
@@ -81,6 +82,7 @@ type UpstreamBillingAnomaly struct {
 // UpstreamBillingAnomalyFilter 台账查询条件。
 type UpstreamBillingAnomalyFilter struct {
 	AccountID *int64
+	UserID    *int64
 	Kind      string
 	Status    string
 	Start     *time.Time
@@ -627,18 +629,20 @@ func (s *UpstreamBillingAuditService) fetchUpstreamUsage(ctx context.Context, ac
 
 // ---- 网关侧写台账 ----
 
-// recordWaivedUsageAnomaly 在 recordUsageCore 的免扣分支写台账。
-func (s *GatewayService) recordWaivedUsageAnomaly(ctx context.Context, result *ForwardResult, usageLog *UsageLog, account *Account, waivedDownstream float64) {
+// recordWaivedUsageAnomaly records full or partial waivers in the upstream audit.
+func (s *GatewayService) recordWaivedUsageAnomaly(ctx context.Context, result *ForwardResult, usageLog *UsageLog, account *Account, reason string, waivedDownstream float64) {
 	audit := s.rateLimitService.UpstreamBillingAudit()
 	if audit == nil || result == nil || usageLog == nil || account == nil {
 		return
 	}
 	kind := UpstreamAnomalyWaivedIncomplete
-	switch result.DownstreamBillingWaiveReason {
+	switch reason {
 	case StreamBillingWaiveClientGoneBeforeContent:
 		kind = UpstreamAnomalyWaivedClientGone
 	case StreamBillingWaiveUnverifiedDeliveredUsage:
 		kind = UpstreamAnomalyUnverifiedUsage
+	case StreamBillingWaiveVerifiedDeliveredUsage:
+		kind = UpstreamAnomalyVerifiedUsage
 	}
 	est := usageLog.TotalCost
 	a := &UpstreamBillingAnomaly{
