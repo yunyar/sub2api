@@ -158,10 +158,10 @@ func (r *upstreamBillingAuditRepository) SummarizeAnomalies(ctx context.Context,
 func (r *upstreamBillingAuditRepository) UpdateAnomalyStatus(ctx context.Context, ids []int64, status, note string) (int64, error) {
 	res, err := r.db.ExecContext(ctx, `
 		UPDATE upstream_billing_anomalies
-		SET status = $1,
-			note = CASE WHEN $2 = '' THEN note ELSE $2 END,
-			resolved_at = CASE WHEN $1 IN ('resolved','ignored') THEN NOW() ELSE NULL END
-		WHERE id = ANY($3)`, status, note, pq.Array(ids))
+		SET status = $1::varchar,
+			note = CASE WHEN $2::text = '' THEN note ELSE $2::text END,
+			resolved_at = CASE WHEN $1::varchar IN ('resolved','ignored') THEN NOW() ELSE NULL END
+		WHERE id = ANY($3::bigint[])`, status, note, pq.Array(ids))
 	if err != nil {
 		return 0, err
 	}
@@ -173,14 +173,14 @@ func (r *upstreamBillingAuditRepository) UpdateAnomalyStatus(ctx context.Context
 func (r *upstreamBillingAuditRepository) LocalDailyUsage(ctx context.Context, accountID int64, start, end time.Time, tz string) ([]service.UpstreamLocalDailyUsage, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		WITH u AS (
-			SELECT to_char(created_at AT TIME ZONE $4, 'YYYY-MM-DD') AS d, COUNT(*) AS req, COALESCE(SUM(total_cost),0) AS cost
+			SELECT to_char(created_at AT TIME ZONE $4::text, 'YYYY-MM-DD') AS d, COUNT(*) AS req, COALESCE(SUM(total_cost),0) AS cost
 			FROM usage_logs
 			WHERE account_id = $1 AND created_at >= $2 AND created_at < $3
 			GROUP BY 1
 		), a AS (
-			SELECT to_char(created_at AT TIME ZONE $4, 'YYYY-MM-DD') AS d,
-				COUNT(*) FILTER (WHERE kind <> $5) AS waived_req,
-				COALESCE(SUM(estimated_upstream_cost) FILTER (WHERE kind <> $5),0) AS waived_cost,
+			SELECT to_char(created_at AT TIME ZONE $4::text, 'YYYY-MM-DD') AS d,
+				COUNT(*) FILTER (WHERE kind <> $5::varchar) AS waived_req,
+				COALESCE(SUM(estimated_upstream_cost) FILTER (WHERE kind <> $5::varchar),0) AS waived_cost,
 				COUNT(*) AS anomaly_req
 			FROM upstream_billing_anomalies
 			WHERE account_id = $1 AND created_at >= $2 AND created_at < $3
