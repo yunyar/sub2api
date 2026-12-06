@@ -633,10 +633,13 @@ type UsageLog struct {
 	GroupID        *int64 `json:"group_id"`
 	SubscriptionID *int64 `json:"subscription_id"`
 
-	InputTokens         int `json:"input_tokens"`
-	OutputTokens        int `json:"output_tokens"`
-	CacheCreationTokens int `json:"cache_creation_tokens"`
-	CacheReadTokens     int `json:"cache_read_tokens"`
+	InputTokens              int     `json:"input_tokens"`
+	OutputTokens             int     `json:"output_tokens"`
+	ClientDisconnected       bool    `json:"client_disconnected,omitempty"`
+	DeliveredOutputTokens    *int    `json:"delivered_output_tokens,omitempty"`
+	StreamBillingWaiveReason *string `json:"stream_billing_waive_reason,omitempty"`
+	CacheCreationTokens      int     `json:"cache_creation_tokens"`
+	CacheReadTokens          int     `json:"cache_read_tokens"`
 
 	CacheCreation5mTokens  int `json:"cache_creation_5m_tokens"`
 	CacheCreation1hTokens  int `json:"cache_creation_1h_tokens"`

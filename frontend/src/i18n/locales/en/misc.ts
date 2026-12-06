@@ -25,6 +25,7 @@ export default {
     commit: 'Commit',
     upToDate: "You're running the latest version.",
     updateCheckWarning: 'Unable to verify update status',
+    stageWarning: 'Local Docker staging status unavailable',
     updateAvailable: 'A new version is available!',
     releaseNotes: 'Release Notes',
     noReleaseNotes: 'No release notes',

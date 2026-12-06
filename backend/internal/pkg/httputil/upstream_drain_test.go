@@ -52,3 +52,31 @@ func TestUpstreamDrainReleaseDoesNotCancelCaller(t *testing.T) {
 	require.NoError(t, client.Err())
 	cancelClient()
 }
+
+func TestUpstreamFirstOutputBudgetCancelsDetachedAttempt(t *testing.T) {
+	ctx, stop := WithUpstreamFirstOutputDeadline(t.Context(), time.Now().Add(25*time.Millisecond))
+	defer stop()
+	upstream, release := NewUpstreamAttemptContext(DetachUpstreamContext(ctx), time.Second)
+	defer release()
+	select {
+	case <-upstream.Done():
+		require.ErrorIs(t, context.Cause(upstream), ErrUpstreamFirstOutputTimeout)
+		require.True(t, UpstreamFirstOutputTimedOut(ctx))
+		require.NoError(t, ctx.Err())
+	case <-time.After(time.Second):
+		t.Fatal("first output budget did not cancel the upstream attempt")
+	}
+}
+
+func TestUpstreamFirstOutputKeepsHealthyStreamOpen(t *testing.T) {
+	ctx, stop := WithUpstreamFirstOutputDeadline(t.Context(), time.Now().Add(100*time.Millisecond))
+	defer stop()
+	MarkUpstreamFirstOutput(ctx)
+	upstream, release := NewUpstreamAttemptContext(DetachUpstreamContext(ctx), time.Second)
+	defer release()
+	select {
+	case <-upstream.Done():
+		t.Fatal("first output budget interrupted a healthy stream")
+	case <-time.After(125 * time.Millisecond):
+	}
+}

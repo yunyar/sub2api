@@ -106,6 +106,7 @@ func TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields(t *testing.T) {
 			log.CacheCreation12hTokens,
 			createdAt,
 			"fixed", sql.NullInt64{}, int64(0), 0,
+			false, sql.NullInt64{}, sql.NullString{},
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(99), createdAt))
 
@@ -126,15 +127,20 @@ func TestUsageLogRepositoryCreate_PersistsServiceTier(t *testing.T) {
 
 	createdAt := time.Date(2025, 1, 2, 12, 0, 0, 0, time.UTC)
 	serviceTier := "priority"
+	delivered := 7
+	waiveReason := "upstream_stream_incomplete"
 	log := &service.UsageLog{
-		UserID:         1,
-		APIKeyID:       2,
-		AccountID:      3,
-		RequestID:      "req-service-tier",
-		Model:          "gpt-5.4",
-		RequestedModel: "gpt-5.4",
-		ServiceTier:    &serviceTier,
-		CreatedAt:      createdAt,
+		UserID:                   1,
+		APIKeyID:                 2,
+		AccountID:                3,
+		RequestID:                "req-service-tier",
+		Model:                    "gpt-5.4",
+		RequestedModel:           "gpt-5.4",
+		ServiceTier:              &serviceTier,
+		ClientDisconnected:       true,
+		DeliveredOutputTokens:    &delivered,
+		StreamBillingWaiveReason: &waiveReason,
+		CreatedAt:                createdAt,
 	}
 
 	mock.ExpectQuery("INSERT INTO usage_logs").
@@ -204,6 +210,7 @@ func TestUsageLogRepositoryCreate_PersistsServiceTier(t *testing.T) {
 			log.CacheCreation12hTokens,
 			createdAt,
 			"fixed", sql.NullInt64{}, int64(0), 0,
+			true, delivered, waiveReason,
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(100), createdAt))
 
@@ -970,6 +977,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0,     // cache_creation_12h_tokens
 			now,
 			"fixed", sql.NullInt64{}, int64(0), 0,
+			false, sql.NullInt64{}, sql.NullString{},
 		}})
 		require.NoError(t, err)
 		require.Equal(t, 2, log.ImageCount)
@@ -1053,8 +1061,14 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0,                 // cache_creation_12h_tokens
 			now,
 			"fixed", sql.NullInt64{}, int64(0), 0,
+			true, sql.NullInt64{Valid: true, Int64: 7}, sql.NullString{Valid: true, String: "upstream_stream_incomplete"},
 		}})
 		require.NoError(t, err)
+		require.True(t, log.ClientDisconnected)
+		require.NotNil(t, log.DeliveredOutputTokens)
+		require.Equal(t, 7, *log.DeliveredOutputTokens)
+		require.NotNil(t, log.StreamBillingWaiveReason)
+		require.Equal(t, "upstream_stream_incomplete", *log.StreamBillingWaiveReason)
 		require.NotNil(t, log.ServiceTier)
 		require.Equal(t, "priority", *log.ServiceTier)
 		require.Equal(t, service.RequestTypeWSV2, log.RequestType)
@@ -1119,6 +1133,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0,                 // cache_creation_12h_tokens
 			now,
 			"fixed", sql.NullInt64{}, int64(0), 0,
+			false, sql.NullInt64{}, sql.NullString{},
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -1186,6 +1201,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0,                 // cache_creation_12h_tokens
 			now,
 			"fixed", sql.NullInt64{}, int64(0), 0,
+			false, sql.NullInt64{}, sql.NullString{},
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)

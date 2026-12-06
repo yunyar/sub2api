@@ -25,6 +25,7 @@ export default {
     commit: '提交',
     upToDate: '已是最新版本',
     updateCheckWarning: '无法确认更新状态',
+    stageWarning: '无法读取本机镜像暂存状态',
     updateAvailable: '有新版本可用！',
     releaseNotes: '更新日志',
     noReleaseNotes: '暂无更新日志',

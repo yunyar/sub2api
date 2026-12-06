@@ -673,7 +673,6 @@ func ProvideAccountAutoPauseProbeService(
 	accountTestSvc *AccountTestService,
 ) *AccountAutoPauseProbeService {
 	svc := NewAccountAutoPauseProbeService(rateLimitSvc, accountRepo, accountTestSvc)
-	rateLimitSvc.SetAutoPauseProbeService(svc)
 	svc.Start()
 	return svc
 }

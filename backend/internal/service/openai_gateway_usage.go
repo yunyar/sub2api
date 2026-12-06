@@ -194,10 +194,6 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if s.rateLimitService != nil && input.Account != nil && input.Account.Platform == PlatformOpenAI {
 		s.rateLimitService.ResetOpenAI403Counter(ctx, input.Account.ID)
 	}
-	if s.rateLimitService != nil && input.Account != nil {
-		s.rateLimitService.RecordAutoPauseSuccess(input.Account.ID)
-	}
-
 	apiKey := s.apiKeyWithFreshGroupMediaPricing(ctx, input.APIKey)
 	user := input.User
 	account := input.Account
@@ -427,6 +423,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		UpstreamEndpoint:         optionalTrimmedStringPtr(input.UpstreamEndpoint),
 		InputTokens:              actualInputTokens,
 		OutputTokens:             result.Usage.OutputTokens,
+		ClientDisconnected:       result.ClientDisconnect,
 		CacheCreationTokens:      result.Usage.CacheCreationInputTokens,
 		CacheCreation5mTokens:    result.Usage.CacheCreation5mTokens,
 		CacheCreation1hTokens:    result.Usage.CacheCreation1hTokens,

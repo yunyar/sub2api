@@ -30,6 +30,7 @@ import (
 const (
 	UpstreamAnomalyWaivedIncomplete  = "waived_upstream_incomplete"
 	UpstreamAnomalyWaivedClientGone  = "waived_client_gone"
+	UpstreamAnomalyUnverifiedUsage   = "waived_unverified_usage"
 	UpstreamAnomalyStreamErrorEvent  = "upstream_error_event"
 	UpstreamAnomalyStatusOpen        = "open"
 	UpstreamAnomalyStatusDisputed    = "disputed"
@@ -43,6 +44,7 @@ const (
 	upstreamReconcileDefaultDays     = 7
 	upstreamReconcileMaxDays         = 60
 	upstreamReconcileInterval        = time.Hour
+	upstreamLowBalanceWarningUSD     = 5.0
 	upstreamReconcileRequestTimeout  = 30 * time.Second
 	upstreamReconcileMaxBody         = 4 << 20
 	upstreamReconcileCostToleranceAb = 1.0  // 美元
@@ -130,12 +132,13 @@ type UpstreamBillingReconciliationFilter struct {
 
 // UpstreamLocalDailyUsage 本地按日聚合。
 type UpstreamLocalDailyUsage struct {
-	UsageDate       string
-	Requests        int64
-	Cost            float64
-	WaivedRequests  int64
-	WaivedCost      float64
-	AnomalyRequests int64
+	UsageDate             string
+	Requests              int64
+	Cost                  float64
+	WaivedRequests        int64
+	WaivedCost            float64
+	AnomalyRequests       int64
+	ChargedWaivedRequests int64
 }
 
 // UpstreamBillingAuditRepository 持久化接口。
@@ -438,12 +441,25 @@ func (s *UpstreamBillingAuditService) ReconcileAccount(ctx context.Context, acco
 	localByDate := map[string]UpstreamLocalDailyUsage{}
 	for _, l := range local {
 		localByDate[l.UsageDate] = l
+		if l.ChargedWaivedRequests > 0 {
+			slog.Error("upstream_billing_waived_request_charged", "account_id", accountID,
+				"usage_date", l.UsageDate, "requests", l.ChargedWaivedRequests)
+		}
 	}
 	var balance *float64
 	if reply.Balance != nil {
 		balance = reply.Balance
 	} else if reply.Remaining != nil {
 		balance = reply.Remaining
+	}
+	if balance != nil {
+		threshold := upstreamLowBalanceWarningUSD
+		if configured, ok := resolveAccountExtraNumber(account.Extra, "upstream_billing_low_balance_usd"); ok && configured >= 0 {
+			threshold = configured
+		}
+		if threshold > 0 && *balance < threshold {
+			slog.Warn("upstream_billing_low_balance", "account_id", accountID, "balance", *balance, "threshold", threshold)
+		}
 	}
 	expectedRate := upstreamExpectedRate(account)
 
@@ -618,8 +634,11 @@ func (s *GatewayService) recordWaivedUsageAnomaly(ctx context.Context, result *F
 		return
 	}
 	kind := UpstreamAnomalyWaivedIncomplete
-	if result.DownstreamBillingWaiveReason == StreamBillingWaiveClientGoneBeforeContent {
+	switch result.DownstreamBillingWaiveReason {
+	case StreamBillingWaiveClientGoneBeforeContent:
 		kind = UpstreamAnomalyWaivedClientGone
+	case StreamBillingWaiveUnverifiedDeliveredUsage:
+		kind = UpstreamAnomalyUnverifiedUsage
 	}
 	est := usageLog.TotalCost
 	a := &UpstreamBillingAnomaly{

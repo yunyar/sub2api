@@ -1871,6 +1871,9 @@ export interface UsageLog {
 
   input_tokens: number
   output_tokens: number
+  client_disconnected?: boolean
+  delivered_output_tokens?: number
+  stream_billing_waive_reason?: string
   cache_creation_tokens: number
   cache_read_tokens: number
   cache_creation_5m_tokens: number

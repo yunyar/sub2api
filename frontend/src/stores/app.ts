@@ -47,6 +47,7 @@ export const useAppStore = defineStore('app', () => {
   const latestCommit = ref<string>('')
   const stagedUpdate = ref<boolean>(false)
   const versionWarning = ref<string>('')
+  const stageWarning = ref<string>('')
   const releaseInfo = ref<ReleaseInfo | null>(null)
 
   // Auto-incrementing ID for toasts
@@ -258,6 +259,7 @@ export const useAppStore = defineStore('app', () => {
         latest_commit: latestCommit.value,
         staged: stagedUpdate.value,
         warning: versionWarning.value || undefined,
+        stage_warning: stageWarning.value || undefined,
         release_info: releaseInfo.value || undefined,
         cached: true
       }
@@ -280,6 +282,7 @@ export const useAppStore = defineStore('app', () => {
       latestCommit.value = data.latest_commit || ''
       stagedUpdate.value = data.staged === true
       versionWarning.value = data.warning || ''
+      stageWarning.value = data.stage_warning || ''
       releaseInfo.value = data.release_info || null
       versionLoaded.value = true
       return data
@@ -488,6 +491,7 @@ export const useAppStore = defineStore('app', () => {
     latestCommit,
     stagedUpdate,
     versionWarning,
+    stageWarning,
     releaseInfo,
 
     // Computed

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/tidwall/gjson"
@@ -120,6 +121,12 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 			})
 		}
 
+		if resp.StatusCode == http.StatusPaymentRequired {
+			respBody, _ := s.readUpstreamErrorBody(resp)
+			_ = resp.Body.Close()
+			return nil, upstreamBalanceFailover(ctx, account.ID, resp, respBody)
+		}
+
 		// 透传分支禁止 400 请求体降级重试（该重试会改写请求体）
 		if resp.StatusCode >= 400 && resp.StatusCode != 400 && s.shouldRetryUpstreamError(account, resp.StatusCode) {
 			if attempt < maxRetryAttempts {
@@ -139,6 +146,9 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 
 				respBody, _ := s.readUpstreamErrorBody(resp)
 				_ = resp.Body.Close()
+				if stop := upstreamBalanceFailover(ctx, account.ID, resp, respBody); stop != nil {
+					return nil, stop
+				}
 				appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 					ProxyID:            opsUpstreamProxyID(account),
 					ProxyName:          opsUpstreamProxyName(account),
@@ -254,6 +264,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 	var firstTokenMs *int
 	var clientDisconnect bool
 	var streamWaiveReason string
+	var deliveredOutputTokens *int
 	if input.RequestStream {
 		streamResult, err := s.handleStreamingResponseAnthropicAPIKeyPassthrough(ctx, resp, c, account, input.StartTime, input.RequestModel)
 		if err != nil {
@@ -268,6 +279,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		firstTokenMs = streamResult.firstTokenMs
 		clientDisconnect = streamResult.clientDisconnect
 		streamWaiveReason = completedStreamWaiveReason(streamResult)
+		deliveredOutputTokens = streamResult.deliveredOutputTokens
 	} else {
 		usage, err = s.handleNonStreamingResponseAnthropicAPIKeyPassthrough(ctx, resp, c, account)
 		if err != nil {
@@ -293,6 +305,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		ClientDisconnect:              clientDisconnect,
 		DownstreamBillingWaived:       streamWaiveReason != "",
 		DownstreamBillingWaiveReason:  streamWaiveReason,
+		DeliveredOutputTokens:         deliveredOutputTokens,
 	}, nil
 }
 
@@ -381,7 +394,14 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	account *Account,
 	startTime time.Time,
 	model string,
-) (*streamingResult, error) {
+) (result *streamingResult, err error) {
+	var deliveredOutputTokens, pendingOutputTokens *int
+	var upstreamErrorEvent *sseStreamErrorEventError
+	defer func() {
+		if result != nil {
+			result.deliveredOutputTokens = deliveredOutputTokens
+		}
+	}()
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
@@ -419,7 +439,6 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	clientDisconnected := false
 	contentDelivered := false
 	billNoContent := s.cfg != nil && s.cfg.Gateway.BillIncompleteStreamWithoutContent
-	sawUpstreamErrorEvent := false
 	sawTerminalEvent := false
 
 	scanner := bufio.NewScanner(resp.Body)
@@ -526,6 +545,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					// 兜底补刷，确保最后一个未以空行结尾的事件也能及时送达客户端。
 					flusher.Flush()
 				}
+				if upstreamErrorEvent != nil {
+					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: clientDisconnected}, upstreamErrorEvent
+				}
 				if !sawTerminalEvent {
 					if clientDisconnected && streamInterval > 0 {
 						lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
@@ -538,6 +560,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: clientDisconnected}, nil
 			}
 			if ev.err != nil {
+				if pkghttputil.UpstreamFirstOutputTimedOut(ctx) {
+					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, pkghttputil.ErrUpstreamFirstOutputTimeout
+				}
 				if sawTerminalEvent {
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: clientDisconnected}, nil
 				}
@@ -566,11 +591,12 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					firstTokenMs = &ms
 				}
 				parseSSEUsagePassthrough(data, usage)
-				if !sawUpstreamErrorEvent && anthropicSSEDataIsError(trimmed) {
-					// 透传模式原样转发错误事件；这里只用于账号自动暂停计数，计费由缺失结束事件的免扣逻辑处理。
-					sawUpstreamErrorEvent = true
-					if s.rateLimitService != nil {
-						s.rateLimitService.RecordAutoPauseStreamError(ctx, account, []byte(trimmed))
+				if anthropicSSEDataIsError(trimmed) {
+					upstreamErrorEvent = &sseStreamErrorEventError{RawData: trimmed}
+				}
+				if !clientDisconnected {
+					if count := anthropicFinalOutputTokens(trimmed); count != nil {
+						pendingOutputTokens = count
 					}
 				}
 				if !clientDisconnected && anthropicSSEDataIsContent(trimmed) {
@@ -578,8 +604,12 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				}
 			} else {
 				trimmed := strings.TrimSpace(line)
-				if strings.HasPrefix(trimmed, "event:") && anthropicStreamEventIsTerminal(strings.TrimSpace(strings.TrimPrefix(trimmed, "event:")), "") {
-					sawTerminalEvent = true
+				if strings.HasPrefix(trimmed, "event:") {
+					event := strings.TrimSpace(strings.TrimPrefix(trimmed, "event:"))
+					if event == "error" {
+						upstreamErrorEvent = &sseStreamErrorEventError{}
+					}
+					sawTerminalEvent = sawTerminalEvent || anthropicStreamEventIsTerminal(event, "")
 				}
 			}
 
@@ -606,10 +636,20 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					if pendingContentEvent {
 						contentDelivered = true
 						pendingContentEvent = false
+						pkghttputil.MarkUpstreamFirstOutput(ctx)
+					}
+					if sawTerminalEvent {
+						pkghttputil.MarkUpstreamFirstOutput(ctx)
+					}
+					if pendingOutputTokens != nil {
+						deliveredOutputTokens, pendingOutputTokens = pendingOutputTokens, nil
 					}
 				} else {
 					inPartialEvent = true
 				}
+			}
+			if upstreamErrorEvent != nil && strings.TrimSpace(line) == "" {
+				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: clientDisconnected}, upstreamErrorEvent
 			}
 
 		case <-intervalCh:

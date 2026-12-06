@@ -173,7 +173,9 @@ func (r *upstreamBillingAuditRepository) UpdateAnomalyStatus(ctx context.Context
 func (r *upstreamBillingAuditRepository) LocalDailyUsage(ctx context.Context, accountID int64, start, end time.Time, tz string) ([]service.UpstreamLocalDailyUsage, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		WITH u AS (
-			SELECT to_char(created_at AT TIME ZONE $4::text, 'YYYY-MM-DD') AS d, COUNT(*) AS req, COALESCE(SUM(total_cost),0) AS cost
+			SELECT to_char(created_at AT TIME ZONE $4::text, 'YYYY-MM-DD') AS d,
+				COUNT(*) AS req, COALESCE(SUM(total_cost),0) AS cost,
+				COUNT(*) FILTER (WHERE stream_billing_waive_reason IS NOT NULL AND actual_cost > 0) AS charged_waived
 			FROM usage_logs
 			WHERE account_id = $1 AND created_at >= $2 AND created_at < $3
 			GROUP BY 1
@@ -186,7 +188,7 @@ func (r *upstreamBillingAuditRepository) LocalDailyUsage(ctx context.Context, ac
 			WHERE account_id = $1 AND created_at >= $2 AND created_at < $3
 			GROUP BY 1
 		)
-		SELECT COALESCE(u.d, a.d), COALESCE(u.req,0), COALESCE(u.cost,0), COALESCE(a.waived_req,0), COALESCE(a.waived_cost,0), COALESCE(a.anomaly_req,0)
+		SELECT COALESCE(u.d, a.d), COALESCE(u.req,0), COALESCE(u.cost,0), COALESCE(a.waived_req,0), COALESCE(a.waived_cost,0), COALESCE(a.anomaly_req,0), COALESCE(u.charged_waived,0)
 		FROM u FULL OUTER JOIN a ON a.d = u.d`, accountID, start, end, tz, service.UpstreamAnomalyStreamErrorEvent)
 	if err != nil {
 		return nil, err
@@ -195,7 +197,7 @@ func (r *upstreamBillingAuditRepository) LocalDailyUsage(ctx context.Context, ac
 	out := []service.UpstreamLocalDailyUsage{}
 	for rows.Next() {
 		var l service.UpstreamLocalDailyUsage
-		if err := rows.Scan(&l.UsageDate, &l.Requests, &l.Cost, &l.WaivedRequests, &l.WaivedCost, &l.AnomalyRequests); err != nil {
+		if err := rows.Scan(&l.UsageDate, &l.Requests, &l.Cost, &l.WaivedRequests, &l.WaivedCost, &l.AnomalyRequests, &l.ChargedWaivedRequests); err != nil {
 			return nil, err
 		}
 		out = append(out, l)

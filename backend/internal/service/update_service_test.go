@@ -172,7 +172,8 @@ func TestUpdateServiceDockerHostStageReadErrorDoesNotFallBackToAppMarker(t *test
 
 	require.NoError(t, err)
 	require.False(t, info.Staged)
-	require.Contains(t, info.Warning, "staged Docker state unavailable")
+	require.Contains(t, info.StageWarning, "staged Docker state unavailable")
+	require.Equal(t, "branch returned an invalid commit SHA", info.Warning)
 }
 
 func TestUpdateServiceDockerCacheDoesNotReuseReleaseCache(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/tidwall/gjson"
@@ -547,8 +548,7 @@ func (s *GatewayService) handleRetryExhaustedSideEffects(ctx context.Context, re
 		}
 		logger.LegacyPrintf("service.gateway", "Account %d: marked as error after %d retries for status %d", account.ID, maxRetryAttempts, statusCode)
 	} else {
-		// API Key 未配置错误码：不标记账号状态（账号自行开启的自动暂停探测除外）
-		s.rateLimitService.RecordAutoPauseFailure(ctx, account, statusCode, body)
+		// API Key 未配置错误码：不标记账号状态。
 		logger.LegacyPrintf("service.gateway", "Account %d: upstream error %d after %d retries (not marking account)", account.ID, statusCode, maxRetryAttempts)
 	}
 }
@@ -680,6 +680,8 @@ type streamingResult struct {
 	// contentDelivered 表示至少一个 content_block 事件已成功写给客户端。
 	// 只有 message_start / ping 而没有任何内容时为 false。
 	contentDelivered bool
+	// A completed output-token total written before the client disconnected.
+	deliveredOutputTokens *int
 }
 
 // hasObservedTokens 报告流式过程中是否已观测到任何上游计量的 token。
@@ -721,11 +723,16 @@ func partialStreamUsageResult(c *gin.Context, resp *http.Response, streamResult 
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  streamResult.firstTokenMs,
 		ClientDisconnect:              streamResult.clientDisconnect,
+		DeliveredOutputTokens:         streamResult.deliveredOutputTokens,
 	}
 	if err != nil {
 		result.StreamFailureDetail = truncateString(err.Error(), 512)
 	}
 	result.DownstreamBillingWaiveReason = incompleteStreamWaiveReason(streamResult)
+	var upstreamEventErr *sseStreamErrorEventError
+	if errors.As(err, &upstreamEventErr) {
+		result.DownstreamBillingWaiveReason = StreamBillingWaiveUpstreamIncomplete
+	}
 	result.DownstreamBillingWaived = result.DownstreamBillingWaiveReason != ""
 	return result
 }
@@ -735,14 +742,15 @@ const (
 	// 数据间隔超时、上游错误事件），下游不扣费。
 	StreamBillingWaiveUpstreamIncomplete = "upstream_stream_incomplete"
 	// StreamBillingWaiveClientGoneBeforeContent 客户端在收到任何内容前断开（如首包等待超时），下游不扣费。
-	StreamBillingWaiveClientGoneBeforeContent = "client_gone_before_content"
+	StreamBillingWaiveClientGoneBeforeContent  = "client_gone_before_content"
+	StreamBillingWaiveUnverifiedDeliveredUsage = "client_gone_unverified_usage"
 )
 
 // errClientGoneBeforeContent 表示客户端在收到任何内容前已断开，网关停止读取上游，不再为无人接收的响应计费。
 var errClientGoneBeforeContent = errors.New("stream usage incomplete: client disconnected before any content was delivered")
 
 // incompleteStreamWaiveReason 决定一个未正常结束的流是否向下游免扣：
-//   - 客户端在收到内容后主动断开：按已观测 usage 计费（返回空串）；
+//   - 客户端在收到内容后主动断开：只有可核实的输出用量才可计费；
 //   - 客户端在收到任何内容前断开：免扣；
 //   - 其他（上游原因中断）：免扣。
 func incompleteStreamWaiveReason(streamResult *streamingResult) string {
@@ -750,20 +758,37 @@ func incompleteStreamWaiveReason(streamResult *streamingResult) string {
 		return StreamBillingWaiveUpstreamIncomplete
 	}
 	if streamResult.clientDisconnect {
-		if streamResult.contentDelivered {
-			return ""
-		}
-		return StreamBillingWaiveClientGoneBeforeContent
+		return completedStreamWaiveReason(streamResult)
 	}
 	return StreamBillingWaiveUpstreamIncomplete
 }
 
-// completedStreamWaiveReason 用于上游正常结束、但客户端在收到任何内容前已断开（网关继续读完上游）的情形。
 func completedStreamWaiveReason(streamResult *streamingResult) string {
-	if streamResult != nil && streamResult.clientDisconnect && !streamResult.contentDelivered {
+	if streamResult == nil || !streamResult.clientDisconnect {
+		return ""
+	}
+	if !streamResult.contentDelivered {
 		return StreamBillingWaiveClientGoneBeforeContent
 	}
+	if streamResult.deliveredOutputTokens == nil || streamResult.usage == nil ||
+		*streamResult.deliveredOutputTokens != streamResult.usage.OutputTokens {
+		return StreamBillingWaiveUnverifiedDeliveredUsage
+	}
 	return ""
+}
+
+func anthropicFinalOutputTokens(data string) *int {
+	if !strings.Contains(data, `"message_delta"`) ||
+		gjson.Get(data, "type").String() != "message_delta" ||
+		gjson.Get(data, "delta.stop_reason").String() == "" {
+		return nil
+	}
+	count := gjson.Get(data, "usage.output_tokens")
+	if count.Type != gjson.Number || count.Int() < 0 {
+		return nil
+	}
+	n := int(count.Int())
+	return &n
 }
 
 // anthropicSSEDataIsContent 判断一个 Anthropic SSE data 负载是否为真正的内容事件。
@@ -816,7 +841,13 @@ func sseEventNeedsJSONParse(eventName string, data []byte, useNoopDeltaKeepalive
 	return bytes.Contains(data, sseUsageFieldBytes)
 }
 
-func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, startTime time.Time, originalModel, mappedModel string, mimicClaudeCode bool) (*streamingResult, error) {
+func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, startTime time.Time, originalModel, mappedModel string, mimicClaudeCode bool) (result *streamingResult, err error) {
+	var deliveredOutputTokens *int
+	defer func() {
+		if result != nil {
+			result.deliveredOutputTokens = deliveredOutputTokens
+		}
+	}()
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
@@ -1242,6 +1273,9 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: clientDisconnected}, nil
 			}
 			if ev.err != nil {
+				if pkghttputil.UpstreamFirstOutputTimedOut(ctx) {
+					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, pkghttputil.ErrUpstreamFirstOutputTimeout
+				}
 				if sawTerminalEvent {
 					flushCarry()
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: clientDisconnected}, nil
@@ -1359,6 +1393,15 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				}
 				if isContentEvent && len(outputBlocks) > 0 && !clientDisconnected {
 					contentDelivered = true
+					pkghttputil.MarkUpstreamFirstOutput(ctx)
+				}
+				if sawTerminalEvent && !clientDisconnected {
+					pkghttputil.MarkUpstreamFirstOutput(ctx)
+				}
+				if len(outputBlocks) > 0 && !clientDisconnected {
+					if count := anthropicFinalOutputTokens(data); count != nil {
+						deliveredOutputTokens = count
+					}
 				}
 				continue
 			}

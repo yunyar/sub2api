@@ -18,6 +18,7 @@ export interface VersionInfo {
   release_info?: ReleaseInfo
   cached: boolean
   warning?: string
+  stage_warning?: string
   build_type: string // "source" for manual builds, "release" for CI builds
   current_commit?: string
   latest_commit?: string

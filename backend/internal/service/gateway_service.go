@@ -718,6 +718,7 @@ type ForwardResult struct {
 	DownstreamBillingWaived bool
 	// DownstreamBillingWaiveReason 免扣原因，见 StreamBillingWaive* 常量。
 	DownstreamBillingWaiveReason string
+	DeliveredOutputTokens        *int
 	// StreamFailureDetail 记录流失败的原始错误（仅用于台账展示）。
 	StreamFailureDetail string
 	ReasoningEffort     *string

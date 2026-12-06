@@ -469,12 +469,12 @@ export default {
         tempUnschedulableUntil: '预计 {time} 恢复'
       },
       autoPauseProbe: {
-        title: '连续无可用 / 额度受限时自动暂停并探测',
-        hint: '开启后，该账号连续返回「无可用账号」或「额度 / 余额不足」达到设定次数时自动暂停调度，并按间隔主动测试，测试通过后自动恢复。',
-        threshold: '连续次数阈值',
-        thresholdHint: '连续命中多少次后暂停（1-1000）',
+        title: '主动探测与自动暂停',
+        hint: '定时探测此账号。只有探测连续返回「无可用账号」或明确的「额度 / 余额不足」才暂停调度，探测成功后恢复。',
+        threshold: '连续探测失败次数',
+        thresholdHint: '达到阈值后暂停（1-1000）',
         interval: '探测间隔（秒）',
-        intervalHint: '暂停后每隔多少秒测试一次（10-86400）',
+        intervalHint: '调度中和暂停中均按此间隔探测（10-86400）',
         model: '探测模型（可选）',
         modelPlaceholder: '留空使用账号测试默认模型',
         invalid: '自动暂停探测配置无效：次数 1-1000，间隔 10-86400 秒'

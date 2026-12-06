@@ -249,10 +249,7 @@ func (s *FailoverState) HandleFailoverError(
 			zap.Int("same_account_retry_max", retryLimit),
 			zap.Duration("retry_delay", retryDelay),
 		)
-		if !sleepWithContext(ctx, retryDelay) {
-			return FailoverCanceled
-		}
-		return FailoverContinue
+		return s.waitForRetry(ctx, accountID, retryDelay)
 	}
 
 	// 同账号重试用尽，执行临时封禁
@@ -280,8 +277,8 @@ func (s *FailoverState) HandleFailoverError(
 	// Antigravity 平台换号线性递增延时
 	if platform == service.PlatformAntigravity {
 		delay := time.Duration(s.SwitchCount-1) * time.Second
-		if !sleepWithContext(ctx, delay) {
-			return FailoverCanceled
+		if action := s.waitForRetry(ctx, accountID, delay); action != FailoverContinue {
+			return action
 		}
 	}
 
@@ -325,8 +322,8 @@ func (s *FailoverState) HandleSelectionExhausted(ctx context.Context) FailoverAc
 			zap.Int("switch_count", s.SwitchCount),
 			zap.Int("max_switches", s.MaxSwitches),
 		)
-		if !sleepWithContext(ctx, singleAccountBackoffDelay) {
-			return FailoverCanceled
+		if action := s.waitForRetry(ctx, 0, singleAccountBackoffDelay); action != FailoverContinue {
+			return action
 		}
 		logger.FromContext(ctx).Warn("gateway.failover_single_account_retry",
 			zap.Int("switch_count", s.SwitchCount),
@@ -341,6 +338,20 @@ func (s *FailoverState) HandleSelectionExhausted(ctx context.Context) FailoverAc
 		return FailoverContinue
 	}
 	return FailoverExhausted
+}
+
+func (s *FailoverState) waitForRetry(ctx context.Context, accountID int64, delay time.Duration) FailoverAction {
+	if limit := time.Duration(failoverMaxElapsed.Load()); limit > 0 && !s.StartedAt.IsZero() &&
+		time.Since(s.StartedAt)+delay >= limit {
+		return FailoverExhausted
+	}
+	if !sleepWithContext(ctx, delay) {
+		return FailoverCanceled
+	}
+	if s.failoverBudgetExceeded(ctx, accountID) {
+		return FailoverExhausted
+	}
+	return FailoverContinue
 }
 
 // failoverBudgetExceeded 单请求 failover 总时长超过上限时不再发起新的上游尝试。

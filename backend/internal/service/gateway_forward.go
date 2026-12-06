@@ -53,6 +53,14 @@ func (s *GatewayService) shouldFailoverUpstreamError(statusCode int) bool {
 	}
 }
 
+func upstreamBalanceFailover(ctx context.Context, accountID int64, resp *http.Response, body []byte) *UpstreamFailoverError {
+	if resp.StatusCode != http.StatusPaymentRequired && !IsUpstreamBalanceExhausted(body) {
+		return nil
+	}
+	slog.WarnContext(ctx, "gateway_upstream_balance_exhausted", "account_id", accountID, "status", resp.StatusCode, "upstream_request_id", resp.Header.Get("x-request-id"))
+	return &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: body}
+}
+
 // rotatedClaudeAccessToken recovers a token rotated while this request was in
 // flight. Compare against the token actually sent, which may have come from the
 // cache rather than the account snapshot. Never refresh or persist credentials
@@ -441,6 +449,12 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			})
 		}
 
+		if resp.StatusCode == http.StatusPaymentRequired {
+			respBody, _ := s.readUpstreamErrorBody(resp)
+			_ = resp.Body.Close()
+			return nil, upstreamBalanceFailover(ctx, account.ID, resp, respBody)
+		}
+
 		if resp.StatusCode == http.StatusUnauthorized && !retriedRotatedToken &&
 			attempt < maxRetryAttempts && time.Since(retryStart) < maxRetryElapsed {
 			if rotatedToken := s.rotatedClaudeAccessToken(ctx, account, token); rotatedToken != "" {
@@ -676,6 +690,9 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 
 				respBody, _ := s.readUpstreamErrorBody(resp)
 				_ = resp.Body.Close()
+				if stop := upstreamBalanceFailover(ctx, account.ID, resp, respBody); stop != nil {
+					return nil, stop
+				}
 				appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 					ProxyID:            opsUpstreamProxyID(account),
 					ProxyName:          opsUpstreamProxyName(account),
@@ -860,6 +877,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	var firstTokenMs *int
 	var clientDisconnect bool
 	var streamWaiveReason string
+	var deliveredOutputTokens *int
 	if reqStream {
 		writerSizeBeforeStream := c.Writer.Size()
 		streamResult, err := s.handleStreamingResponse(ctx, resp, c, account, startTime, originalModel, reqModel, shouldMimicClaudeCode)
@@ -884,6 +902,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		firstTokenMs = streamResult.firstTokenMs
 		clientDisconnect = streamResult.clientDisconnect
 		streamWaiveReason = completedStreamWaiveReason(streamResult)
+		deliveredOutputTokens = streamResult.deliveredOutputTokens
 	} else {
 		usage, err = s.handleNonStreamingResponse(ctx, resp, c, account, originalModel, reqModel)
 		if err != nil {
@@ -906,6 +925,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		ClientDisconnect:              clientDisconnect,
 		DownstreamBillingWaived:       streamWaiveReason != "",
 		DownstreamBillingWaiveReason:  streamWaiveReason,
+		DeliveredOutputTokens:         deliveredOutputTokens,
 	}, nil
 }
 

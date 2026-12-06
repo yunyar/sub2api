@@ -172,6 +172,11 @@
                 </div>
               </div>
 
+              <div v-if="isDockerUpdate && stageWarning" class="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 dark:border-amber-800/50 dark:bg-amber-900/20">
+                <p class="text-sm font-medium text-amber-700 dark:text-amber-300">{{ t('version.stageWarning') }}</p>
+                <p class="mt-1 break-words text-xs text-amber-700 dark:text-amber-300">{{ stageWarning }}</p>
+              </div>
+
               <div v-if="isDockerUpdate && stagedUpdate" class="space-y-2">
                 <div class="flex items-center gap-3 rounded-lg border border-green-200 bg-green-50 p-3 dark:border-green-800/50 dark:bg-green-900/20">
                   <Icon name="check" size="sm" :stroke-width="2" class="text-green-600 dark:text-green-400" />
@@ -752,6 +757,7 @@ const updateMode = computed(() => appStore.updateMode)
 const isDockerUpdate = computed(() => updateMode.value === 'docker')
 const stagedUpdate = computed(() => appStore.stagedUpdate)
 const versionWarning = computed(() => appStore.versionWarning)
+const stageWarning = computed(() => appStore.stageWarning)
 
 // Update process states (local to this component)
 const updating = ref(false)

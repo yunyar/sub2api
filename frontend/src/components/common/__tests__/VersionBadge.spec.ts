@@ -45,6 +45,7 @@ function createAppStore() {
     latestCommit: 'abcdef123456',
     stagedUpdate: false,
     versionWarning: '',
+    stageWarning: '',
     releaseInfo: {
       name: 'Update message',
       body: 'Update details',
@@ -146,6 +147,18 @@ describe('VersionBadge Docker updates', () => {
     expect(wrapper.text()).toContain('The newest image is still building')
     expect(wrapper.text()).toContain('version.dockerUpdateDownloaded')
     expect(wrapper.text()).toContain('version.restartNow')
+  })
+
+  it('reports a local staging read failure independently of the branch check', async () => {
+    state.appStore.hasUpdate = false
+    state.appStore.stageWarning = 'open /app/update-host: permission denied'
+    const wrapper = mountBadge()
+
+    await openBadge(wrapper)
+
+    expect(wrapper.text()).toContain('version.stageWarning')
+    expect(wrapper.text()).toContain('version.upToDate')
+    expect(wrapper.text()).not.toContain('version.updateCheckWarning')
   })
 
   it('clears the periodic update check when unmounted', async () => {

@@ -62,16 +62,18 @@ normally:
   example while waiting for the first token). The gateway then stops reading
   the upstream instead of draining it for billing.
 
-A client that cancels after receiving content is still billed for the observed
-usage. `gateway.bill_incomplete_stream_without_content: true` restores the
+A client that cancels after receiving content is billed only if the gateway
+wrote a final output-token total and it matches the observed upstream total.
+Other cancellations are waived because the delivered count is unknown.
+`gateway.bill_incomplete_stream_without_content: true` restores the
 previous behaviour for the "client gone before content" case only. Waived
 requests are still written to `usage_logs` with `actual_cost = 0` and their
 standard cost, and are recorded in `upstream_billing_anomalies`.
 
-`gateway.failover_max_elapsed_seconds` (default 60, 0 disables) caps how long a
-single request may spend on same-account retries, account switches and backoff.
-Explicit upstream balance / quota exhaustion (for example "withholding failed")
-is never retried on the same account.
+`gateway.failover_max_elapsed_seconds` (default 45, 0 disables) limits
+same-account retries, account switches and backoff in the shared failover loop.
+Anthropic Messages HTTP attempts also use this deadline while waiting for their
+first content event. The stream can continue after content is sent.
 
 The admin page `/admin/upstream-billing` shows:
 
@@ -85,13 +87,12 @@ The admin page `/admin/upstream-billing` shows:
 
 ## Account auto pause and probe
 
-Opt-in per account (account edit dialog). When the upstream returns "no
-available accounts" or quota / balance limits (402, 429, insufficient quota,
-withholding failed, ...) the configured number of times in a row, the account is
-temporarily unschedulable and probed with the account test at the configured
-interval (10-86400 s, optional probe model). A successful probe resumes it; a
-successful request resets the counter. This works for pool-mode accounts too.
-Disabling the feature or clearing the pause manually stops probing.
+Opt-in per account (account edit dialog). The gateway runs an account probe at
+the configured interval (10-86400 seconds, optional probe model). Consecutive
+probes reporting no available accounts or explicit quota or balance exhaustion
+pause scheduling after the configured threshold. A successful probe resumes
+the account. Customer requests and generic HTTP 429 responses do not affect
+the probe failure streak. Manually clearing the pause resets the streak.
 
 ## Synchronizing upstream
 

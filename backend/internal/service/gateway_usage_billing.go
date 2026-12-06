@@ -900,6 +900,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	if shouldWaiveDownstreamBilling(s.cfg, result) {
 		waived := usageLog.ActualCost
 		usageLog.ActualCost = 0
+		usageLog.StreamBillingWaiveReason = optionalTrimmedStringPtr(result.DownstreamBillingWaiveReason)
 		s.recordWaivedUsageAnomaly(ctx, result, usageLog, account, waived)
 		logger.FromContext(ctx).Warn("gateway.downstream_billing_waived",
 			zap.Int64("account_id", account.ID),
@@ -910,8 +911,6 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
 		return nil
 	}
-	s.rateLimitService.RecordAutoPauseSuccess(account.ID)
-
 	simpleModeKeyRateLimitOnly := simpleModeKeyRateLimitBillingEnabled(s.cfg, apiKey)
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && !simpleModeKeyRateLimitOnly {
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
@@ -1408,6 +1407,8 @@ func (s *GatewayService) buildRecordUsageLog(
 		UpstreamEndpoint:         optionalTrimmedStringPtr(input.UpstreamEndpoint),
 		InputTokens:              result.Usage.InputTokens,
 		OutputTokens:             result.Usage.OutputTokens,
+		ClientDisconnected:       result.ClientDisconnect,
+		DeliveredOutputTokens:    result.DeliveredOutputTokens,
 		CacheCreationTokens:      result.Usage.CacheCreationInputTokens,
 		CacheReadTokens:          result.Usage.CacheReadInputTokens,
 		CacheCreation5mTokens:    result.Usage.CacheCreation5mTokens,

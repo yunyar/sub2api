@@ -20,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	pkgerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -736,8 +737,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		return true
 	}
 
+	failoverStartedAt := time.Now()
 	for {
 		fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
+		fs.StartedAt = failoverStartedAt
 		retryWithFallback := false
 		retryWithAutoGroup = false
 
@@ -1019,11 +1022,17 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 				return
 			}
+			stopFirstOutputBudget := func() {}
+			if limit := time.Duration(failoverMaxElapsed.Load()); account.Platform == service.PlatformAnthropic && limit > 0 {
+				requestCtx, stopFirstOutputBudget = httputil.WithUpstreamFirstOutputDeadline(requestCtx, fs.StartedAt.Add(limit))
+			}
 			if account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey {
 				result, err = h.antigravityGatewayService.Forward(requestCtx, c, account, attemptBody, hasBoundSession)
 			} else {
 				result, err = h.gatewayService.Forward(requestCtx, c, account, attemptParsedReq)
 			}
+			firstOutputTimedOut := httputil.UpstreamFirstOutputTimedOut(requestCtx)
+			stopFirstOutputBudget()
 			if err == nil && result != nil {
 				completeAutoRoutingDispatch(c, result.RequestID)
 			}
@@ -1101,6 +1110,16 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 
 			if err != nil {
+				if firstOutputTimedOut {
+					if result != nil {
+						submitForwardUsage(result)
+						upstreamServedSession = true
+					}
+					if c.Request.Context().Err() == nil {
+						h.handleStreamingAwareError(c, http.StatusGatewayTimeout, "timeout_error", "Upstream did not respond before the deadline", streamStarted || c.Writer.Written())
+					}
+					return
+				}
 				// Beta policy block: return 400 immediately, no failover
 				var betaBlockedErr *service.BetaBlockedError
 				if errors.As(err, &betaBlockedErr) {

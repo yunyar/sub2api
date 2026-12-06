@@ -111,6 +111,7 @@ type UpdateInfo struct {
 	ReleaseInfo    *ReleaseInfo `json:"release_info,omitempty"`
 	Cached         bool         `json:"cached"`
 	Warning        string       `json:"warning,omitempty"`
+	StageWarning   string       `json:"stage_warning,omitempty"`
 	BuildType      string       `json:"build_type"` // "source" or "release"
 	CurrentCommit  string       `json:"current_commit,omitempty"`
 	LatestCommit   string       `json:"latest_commit,omitempty"`
@@ -219,7 +220,7 @@ func (s *UpdateService) checkDockerUpdate(ctx context.Context, force bool) (*Upd
 	}
 	info := &UpdateInfo{CurrentVersion: s.currentVersion, CurrentCommit: s.currentCommit, BuildType: s.buildType, UpdateMode: "docker", Branch: branch}
 	if _, staged, stageErr := s.dockerStagedImage(); stageErr != nil {
-		addUpdateWarning(info, "staged Docker state unavailable: "+stageErr.Error())
+		info.StageWarning = dockerStageWarning(stageErr)
 	} else if staged {
 		info.Staged = true
 	}
@@ -1098,7 +1099,7 @@ func (s *UpdateService) getFromCache(ctx context.Context) (*UpdateInfo, error) {
 		UpdateMode:     cached.UpdateMode,
 		Branch:         cached.Branch,
 		Staged:         cached.Staged,
-		Warning:        dockerStageWarning(err),
+		StageWarning:   dockerStageWarning(err),
 	}, nil
 }
 

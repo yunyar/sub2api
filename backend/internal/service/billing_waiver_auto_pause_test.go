@@ -35,7 +35,7 @@ func TestIncompleteStreamWaiveReason(t *testing.T) {
 	require.Equal(t, StreamBillingWaiveUpstreamIncomplete, incompleteStreamWaiveReason(nil))
 	require.Equal(t, StreamBillingWaiveUpstreamIncomplete, incompleteStreamWaiveReason(&streamingResult{contentDelivered: true}))
 	require.Equal(t, StreamBillingWaiveClientGoneBeforeContent, incompleteStreamWaiveReason(&streamingResult{clientDisconnect: true}))
-	require.Equal(t, "", incompleteStreamWaiveReason(&streamingResult{clientDisconnect: true, contentDelivered: true}))
+	require.Equal(t, StreamBillingWaiveUnverifiedDeliveredUsage, incompleteStreamWaiveReason(&streamingResult{clientDisconnect: true, contentDelivered: true}))
 	require.Equal(t, "", completedStreamWaiveReason(&streamingResult{}))
 	require.Equal(t, StreamBillingWaiveClientGoneBeforeContent, completedStreamWaiveReason(&streamingResult{clientDisconnect: true}))
 }
@@ -53,13 +53,19 @@ func TestPartialStreamUsage_UpstreamIncompleteIsWaived(t *testing.T) {
 	require.Contains(t, result.StreamFailureDetail, "missing terminal event")
 }
 
-func TestPartialStreamUsage_ClientCancelAfterContentStillBilled(t *testing.T) {
+func TestPartialStreamUsage_ClientCancelRequiresVerifiedOutput(t *testing.T) {
 	c := newBillingWaiverTestContext(t, false)
 	resp := &http.Response{Header: http.Header{}}
 	sr := &streamingResult{usage: &ClaudeUsage{InputTokens: 10, OutputTokens: 500}, clientDisconnect: true, contentDelivered: true}
 	result := partialStreamUsageResult(c, resp, sr, "m", "m", time.Now(), waiverErr("stream usage incomplete after disconnect"))
 	require.NotNil(t, result)
-	require.False(t, result.DownstreamBillingWaived)
+	require.True(t, result.DownstreamBillingWaived)
+	require.Equal(t, StreamBillingWaiveUnverifiedDeliveredUsage, result.DownstreamBillingWaiveReason)
+	sr.deliveredOutputTokens = anthropicFinalOutputTokens(`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":500}}`)
+	require.NotNil(t, sr.deliveredOutputTokens)
+	require.Empty(t, completedStreamWaiveReason(sr))
+	sr.usage.OutputTokens++
+	require.Equal(t, StreamBillingWaiveUnverifiedDeliveredUsage, completedStreamWaiveReason(sr))
 }
 
 func TestShouldWaiveDownstreamBilling_LegacySwitch(t *testing.T) {
@@ -141,6 +147,27 @@ func TestHandleStreamingResponse_ContentDeliveredFlag(t *testing.T) {
 	require.Equal(t, StreamBillingWaiveUpstreamIncomplete, incompleteStreamWaiveReason(result))
 }
 
+func TestAnthropicPassthrough_DataOnlyErrorWithUsageIsWaived(t *testing.T) {
+	c := newBillingWaiverTestContext(t, false)
+	svc := &GatewayService{
+		cfg:              &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+		rateLimitService: &RateLimitService{},
+	}
+	body := "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"cache_creation_input_tokens\":784315}}}\n\n" +
+		"data: {\"type\":\"error\",\"error\":{\"type\":\"insufficient_quota\"}}\n\n" +
+		"data: {\"type\":\"message_stop\"}\n\n"
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
+	result, err := svc.handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "m")
+	var sseErr *sseStreamErrorEventError
+	require.ErrorAs(t, err, &sseErr)
+	require.NotNil(t, result)
+	require.Equal(t, 784315, result.usage.CacheCreationInputTokens)
+	partial := partialStreamUsageResult(c, resp, result, "m", "m", time.Now(), err)
+	require.NotNil(t, partial)
+	require.True(t, partial.DownstreamBillingWaived)
+	require.Equal(t, StreamBillingWaiveUpstreamIncomplete, partial.DownstreamBillingWaiveReason)
+}
+
 // ---- 自动暂停 + 主动探测 ----
 
 type autoPauseRepoStub struct {
@@ -187,21 +214,23 @@ func (r *autoPauseRepoStub) ListActive(context.Context) ([]Account, error) {
 
 type probeTesterStub struct {
 	status string
+	detail string
 	calls  int
 }
 
-func (p *probeTesterStub) RunTestBackground(context.Context, int64, string) (*ScheduledTestResult, error) {
+func (p *probeTesterStub) RunAutoPauseProbe(context.Context, int64, string) (*ScheduledTestResult, error) {
 	p.calls++
-	return &ScheduledTestResult{Status: p.status, ErrorMessage: "still broke"}, nil
+	return &ScheduledTestResult{Status: p.status, ErrorMessage: p.detail}, nil
 }
 
 func newAutoPauseAccount(enabled bool) *Account {
 	return &Account{
-		ID:       170,
-		Name:     "ccmax",
-		Status:   StatusActive,
-		Platform: PlatformAnthropic,
-		Type:     AccountTypeAPIKey,
+		ID:          170,
+		Name:        "ccmax",
+		Status:      StatusActive,
+		Platform:    PlatformAnthropic,
+		Type:        AccountTypeAPIKey,
+		Schedulable: true,
 		Credentials: map[string]any{
 			"pool_mode":                         true,
 			"auto_pause_probe_enabled":          enabled,
@@ -214,26 +243,35 @@ func newAutoPauseAccount(enabled bool) *Account {
 func TestClassifyAutoPauseError(t *testing.T) {
 	require.Equal(t, AutoPauseKindNoAvailable, ClassifyAutoPauseError(503, []byte(`{"error":{"message":"No available accounts: no available accounts"}}`)))
 	require.Equal(t, AutoPauseKindQuota, ClassifyAutoPauseError(0, []byte(`{"error":{"message":"Insufficient balance, withholding failed","type":"insufficient_quota"}}`)))
-	require.Equal(t, AutoPauseKindQuota, ClassifyAutoPauseError(429, nil))
+	require.Equal(t, "", ClassifyAutoPauseError(429, []byte("Too many concurrent requests")))
 	require.Equal(t, AutoPauseKindQuota, ClassifyAutoPauseError(402, nil))
 	require.Equal(t, "", ClassifyAutoPauseError(500, []byte(`{"error":{"message":"internal"}}`)))
 	require.Equal(t, "", ClassifyAutoPauseError(400, []byte(`{"error":{"message":"bad request"}}`)))
 }
 
-func TestAutoPauseProbe_PausesPoolModeAccountAfterThreshold(t *testing.T) {
+func TestAutoPauseProbe_OnlyProbeFailuresCount(t *testing.T) {
 	acc := newAutoPauseAccount(true)
 	repo := &autoPauseRepoStub{account: acc}
 	rl := &RateLimitService{accountRepo: repo}
-	svc := NewAccountAutoPauseProbeService(rl, repo, &probeTesterStub{status: "success"})
-	rl.SetAutoPauseProbeService(svc)
+	tester := &probeTesterStub{status: "failed", detail: "insufficient_quota"}
+	svc := NewAccountAutoPauseProbeService(rl, repo, tester)
+	svc.refreshAccounts()
 
 	body := []byte(`{"error":{"message":"Insufficient balance, withholding failed","type":"insufficient_quota"}}`)
-	// 池模式账号：HandleUpstreamError 在池模式早退之前就要计数。
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Go(func() {
+			rl.HandleUpstreamError(context.Background(), acc, http.StatusTooManyRequests, http.Header{}, body)
+		})
+	}
+	wg.Wait()
+	require.Zero(t, repo.setCalls)
+	require.Zero(t, tester.calls)
 	for i := 0; i < 2; i++ {
-		rl.HandleUpstreamError(context.Background(), acc, http.StatusTooManyRequests, http.Header{}, body)
+		svc.probe(acc.ID)
 	}
 	require.Equal(t, 0, repo.setCalls, "未达阈值不应暂停")
-	rl.HandleUpstreamError(context.Background(), acc, http.StatusTooManyRequests, http.Header{}, body)
+	svc.probe(acc.ID)
 	require.Equal(t, 1, repo.setCalls)
 	kind, paused := isAutoPausedByProbe(repo.account, time.Now())
 	require.True(t, paused)
@@ -241,29 +279,37 @@ func TestAutoPauseProbe_PausesPoolModeAccountAfterThreshold(t *testing.T) {
 	require.Len(t, svc.Statuses(), 1)
 }
 
-func TestAutoPauseProbe_SuccessResetsCounter(t *testing.T) {
+func TestAutoPauseProbe_SuccessAndGeneric429BreakFailureStreak(t *testing.T) {
 	acc := newAutoPauseAccount(true)
 	repo := &autoPauseRepoStub{account: acc}
 	rl := &RateLimitService{accountRepo: repo}
-	svc := NewAccountAutoPauseProbeService(rl, repo, &probeTesterStub{status: "success"})
-	rl.SetAutoPauseProbeService(svc)
-	body := []byte(`No available accounts`)
-	svc.RecordFailure(context.Background(), acc, 503, body)
-	svc.RecordFailure(context.Background(), acc, 503, body)
-	svc.RecordSuccess(acc.ID)
-	svc.RecordFailure(context.Background(), acc, 503, body)
-	svc.RecordFailure(context.Background(), acc, 503, body)
-	require.Equal(t, 0, repo.setCalls, "成功请求应清零连续计数")
+	tester := &probeTesterStub{status: "failed", detail: "No available accounts"}
+	svc := NewAccountAutoPauseProbeService(rl, repo, tester)
+	svc.refreshAccounts()
+	svc.probe(acc.ID)
+	svc.probe(acc.ID)
+	tester.status = "success"
+	svc.probe(acc.ID)
+	tester.status = "failed"
+	svc.probe(acc.ID)
+	svc.probe(acc.ID)
+	require.Zero(t, repo.setCalls)
+	tester.detail = "API returned 429: Too many concurrent requests"
+	for i := 0; i < 4; i++ {
+		svc.probe(acc.ID)
+	}
+	require.Zero(t, repo.setCalls)
 }
 
 func TestAutoPauseProbe_DisabledAccountIgnored(t *testing.T) {
 	acc := newAutoPauseAccount(false)
 	repo := &autoPauseRepoStub{account: acc}
 	rl := &RateLimitService{accountRepo: repo}
-	svc := NewAccountAutoPauseProbeService(rl, repo, &probeTesterStub{status: "success"})
-	for i := 0; i < 10; i++ {
-		svc.RecordFailure(context.Background(), acc, 429, nil)
-	}
+	tester := &probeTesterStub{status: "success"}
+	svc := NewAccountAutoPauseProbeService(rl, repo, tester)
+	svc.refreshAccounts()
+	require.Empty(t, svc.accounts)
+	require.Zero(t, tester.calls)
 	require.Equal(t, 0, repo.setCalls)
 }
 
@@ -271,16 +317,17 @@ func TestAutoPauseProbe_ProbeResumesOnSuccess(t *testing.T) {
 	acc := newAutoPauseAccount(true)
 	repo := &autoPauseRepoStub{account: acc}
 	rl := &RateLimitService{accountRepo: repo}
-	tester := &probeTesterStub{status: "failed"}
+	tester := &probeTesterStub{status: "failed", detail: "No available accounts"}
 	svc := NewAccountAutoPauseProbeService(rl, repo, tester)
+	svc.refreshAccounts()
 	for i := 0; i < 3; i++ {
-		svc.RecordFailure(context.Background(), acc, 429, nil)
+		svc.probe(acc.ID)
 	}
 	require.Equal(t, 1, repo.setCalls)
 
 	// 探测失败：保持暂停并续期。
 	svc.probe(acc.ID)
-	require.Equal(t, 1, tester.calls)
+	require.Equal(t, 4, tester.calls)
 	require.Equal(t, 2, repo.setCalls)
 	_, paused := isAutoPausedByProbe(repo.account, time.Now())
 	require.True(t, paused)
@@ -295,19 +342,21 @@ func TestAutoPauseProbe_ProbeResumesOnSuccess(t *testing.T) {
 	require.Empty(t, svc.Statuses())
 }
 
-func TestAutoPauseProbe_ManualClearStopsTracking(t *testing.T) {
+func TestAutoPauseProbe_ManualClearStartsNewFailureStreak(t *testing.T) {
 	acc := newAutoPauseAccount(true)
 	repo := &autoPauseRepoStub{account: acc}
 	rl := &RateLimitService{accountRepo: repo}
-	tester := &probeTesterStub{status: "failed"}
+	tester := &probeTesterStub{status: "failed", detail: "No available accounts"}
 	svc := NewAccountAutoPauseProbeService(rl, repo, tester)
+	svc.refreshAccounts()
 	for i := 0; i < 3; i++ {
-		svc.RecordFailure(context.Background(), acc, 429, nil)
+		svc.probe(acc.ID)
 	}
 	// 管理员手动解除。
 	_ = repo.ClearTempUnschedulable(context.Background(), acc.ID)
 	svc.probe(acc.ID)
-	require.Equal(t, 0, tester.calls)
+	require.Equal(t, 4, tester.calls)
+	require.Equal(t, 1, repo.setCalls)
 	require.Empty(t, svc.Statuses())
 }
 
@@ -315,12 +364,13 @@ func TestAutoPauseProbe_RestoreAfterRestart(t *testing.T) {
 	acc := newAutoPauseAccount(true)
 	repo := &autoPauseRepoStub{account: acc}
 	rl := &RateLimitService{accountRepo: repo}
-	first := NewAccountAutoPauseProbeService(rl, repo, &probeTesterStub{status: "failed"})
+	first := NewAccountAutoPauseProbeService(rl, repo, &probeTesterStub{status: "failed", detail: "insufficient_quota"})
+	first.refreshAccounts()
 	for i := 0; i < 3; i++ {
-		first.RecordFailure(context.Background(), acc, 429, nil)
+		first.probe(acc.ID)
 	}
 	second := NewAccountAutoPauseProbeService(rl, repo, &probeTesterStub{status: "success"})
-	second.restore()
+	second.refreshAccounts()
 	require.Len(t, second.Statuses(), 1)
 }
 
