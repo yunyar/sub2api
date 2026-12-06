@@ -1,0 +1,115 @@
+import { apiClient } from '../client'
+import type { PaginatedResponse } from '@/types'
+
+export interface UpstreamBillingAnomaly {
+  id: number
+  created_at: string
+  account_id: number
+  account_name?: string
+  user_id?: number
+  api_key_id?: number
+  group_id?: number
+  request_id: string
+  upstream_request_id: string
+  model: string
+  kind: string
+  detail: string
+  input_tokens: number
+  output_tokens: number
+  cache_creation_tokens: number
+  cache_read_tokens: number
+  estimated_upstream_cost?: number
+  waived_downstream_cost: number
+  status: string
+  note: string
+  resolved_at?: string
+}
+
+export interface UpstreamBillingAnomalySummary {
+  account_id: number
+  account_name: string
+  requests: number
+  estimated_upstream_cost: number
+  waived_downstream_cost: number
+}
+
+export interface UpstreamBillingReconciliation {
+  account_id: number
+  account_name?: string
+  usage_date: string
+  upstream_requests: number
+  upstream_cost: number
+  upstream_actual_cost: number
+  upstream_balance?: number
+  local_requests: number
+  local_cost: number
+  local_waived_requests: number
+  local_waived_cost: number
+  anomaly_requests: number
+  expected_rate?: number
+  observed_rate?: number
+  cost_diff: number
+  request_diff: number
+  overcharge_estimate: number
+  status: string
+  message: string
+  checked_at: string
+}
+
+export interface AutoPauseProbeStatus {
+  account_id: number
+  kind: string
+  paused_at: string
+  next_probe_at: string
+  probe_attempts: number
+}
+
+export interface AnomalyQuery {
+  account_id?: number
+  kind?: string
+  status?: string
+  start_date?: string
+  end_date?: string
+  page?: number
+  page_size?: number
+}
+
+export async function listAnomalies(params: AnomalyQuery): Promise<PaginatedResponse<UpstreamBillingAnomaly>> {
+  const { data } = await apiClient.get<PaginatedResponse<UpstreamBillingAnomaly>>('/admin/upstream-billing/anomalies', { params })
+  return data
+}
+
+export async function summarizeAnomalies(params: AnomalyQuery): Promise<UpstreamBillingAnomalySummary[]> {
+  const { data } = await apiClient.get<UpstreamBillingAnomalySummary[]>('/admin/upstream-billing/anomalies/summary', { params })
+  return data || []
+}
+
+export async function updateAnomalyStatus(ids: number[], status: string, note = ''): Promise<{ updated: number }> {
+  const { data } = await apiClient.post<{ updated: number }>('/admin/upstream-billing/anomalies/status', { ids, status, note })
+  return data
+}
+
+export async function listReconciliations(params: { account_id?: number; start_date?: string; end_date?: string; only_issue?: boolean }): Promise<UpstreamBillingReconciliation[]> {
+  const { data } = await apiClient.get<UpstreamBillingReconciliation[]>('/admin/upstream-billing/reconciliations', { params })
+  return data || []
+}
+
+export async function runReconcile(accountId?: number, days = 7): Promise<{ accounts: number }> {
+  const { data } = await apiClient.post<{ accounts: number }>('/admin/upstream-billing/reconcile', { account_id: accountId || 0, days })
+  return data
+}
+
+export async function listAutoPause(): Promise<AutoPauseProbeStatus[]> {
+  const { data } = await apiClient.get<AutoPauseProbeStatus[]>('/admin/upstream-billing/auto-pause')
+  return data || []
+}
+
+export const upstreamBillingAPI = {
+  listAnomalies,
+  summarizeAnomalies,
+  updateAnomalyStatus,
+  listReconciliations,
+  runReconcile,
+  listAutoPause
+}
+export default upstreamBillingAPI

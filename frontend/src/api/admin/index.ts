@@ -37,6 +37,7 @@ import adminComplianceAPI from './compliance'
 import auditAPI from './audit'
 import pluginsAPI from './plugins'
 import communityQRCodesAPI from './communityQRCodes'
+import upstreamBillingAPI from './upstreamBilling'
 
 /**
  * Unified admin API object for convenient access
@@ -75,7 +76,8 @@ export const adminAPI = {
   compliance: adminComplianceAPI,
   audit: auditAPI,
   plugins: pluginsAPI,
-  communityQRCodes: communityQRCodesAPI
+  communityQRCodes: communityQRCodesAPI,
+  upstreamBilling: upstreamBillingAPI
 }
 
 export {
@@ -112,7 +114,8 @@ export {
   adminComplianceAPI,
   auditAPI,
   pluginsAPI,
-  communityQRCodesAPI
+  communityQRCodesAPI,
+  upstreamBillingAPI
 }
 
 export default adminAPI

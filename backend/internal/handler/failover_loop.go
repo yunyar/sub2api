@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -121,8 +122,21 @@ func effectiveSameAccountRetryLimit(failoverErr *service.UpstreamFailoverError, 
 	return limit
 }
 
+// failoverMaxElapsed 单请求 failover 总时长上限（gateway.failover_max_elapsed_seconds），0 表示不限制。
+// 由 NewGatewayHandler 在启动时按配置设置。
+var failoverMaxElapsed atomic.Int64
+
+// SetFailoverMaxElapsed 设置单请求 failover 总时长上限。
+func SetFailoverMaxElapsed(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	failoverMaxElapsed.Store(int64(d))
+}
+
 // FailoverState 跨循环迭代共享的 failover 状态
 type FailoverState struct {
+	StartedAt             time.Time
 	SwitchCount           int
 	MaxSwitches           int
 	FailedAccountIDs      map[int64]struct{}
@@ -144,6 +158,7 @@ type FailoverState struct {
 // NewFailoverState 创建 failover 状态
 func NewFailoverState(maxSwitches int, hasBoundSession bool) *FailoverState {
 	return &FailoverState{
+		StartedAt:              time.Now(),
 		MaxSwitches:            maxSwitches,
 		FailedAccountIDs:       make(map[int64]struct{}),
 		SameAccountRetryCount:  make(map[int64]int),
@@ -207,10 +222,17 @@ func (s *FailoverState) HandleFailoverError(
 	if failoverErr == nil || !failoverErr.ShouldRetryNextAccount() {
 		return FailoverExhausted
 	}
+	if s.failoverBudgetExceeded(ctx, accountID) {
+		return FailoverExhausted
+	}
 
 	// 同账号重试不算切换账号，粘性会话仅在实际切换时强制缓存计费。
 	retryCount := s.SameAccountRetryCount[accountID]
 	sameAccountRetry := sameAccountRetryAllowed(failoverErr, retryCount, retryLimit)
+	// 上游余额不足 / 配额耗尽 / 无可用账号不会在几百毫秒内恢复，同账号重试只会白白拉长首包等待。
+	if sameAccountRetry && failoverErr.SameAccountRetryDeadline.IsZero() && service.IsUpstreamBalanceExhausted(failoverErr.ResponseBody) {
+		sameAccountRetry = false
+	}
 	if needForceCacheBilling(s.hasBoundSession, failoverErr, sameAccountRetry) {
 		s.ForceCacheBilling = true
 	}
@@ -280,6 +302,9 @@ func (s *FailoverState) HandleSelectionExhausted(ctx context.Context) FailoverAc
 		return FailoverCanceled
 	}
 
+	if s.failoverBudgetExceeded(ctx, 0) {
+		return FailoverExhausted
+	}
 	if s.LastFailoverErr != nil &&
 		s.LastFailoverErr.StatusCode == http.StatusServiceUnavailable &&
 		s.SwitchCount <= s.MaxSwitches {
@@ -316,6 +341,25 @@ func (s *FailoverState) HandleSelectionExhausted(ctx context.Context) FailoverAc
 		return FailoverContinue
 	}
 	return FailoverExhausted
+}
+
+// failoverBudgetExceeded 单请求 failover 总时长超过上限时不再发起新的上游尝试。
+func (s *FailoverState) failoverBudgetExceeded(ctx context.Context, accountID int64) bool {
+	limit := time.Duration(failoverMaxElapsed.Load())
+	if limit <= 0 || s.StartedAt.IsZero() {
+		return false
+	}
+	elapsed := time.Since(s.StartedAt)
+	if elapsed < limit {
+		return false
+	}
+	logger.FromContext(ctx).Warn("gateway.failover_time_budget_exhausted",
+		zap.Int64("account_id", accountID),
+		zap.Duration("elapsed", elapsed),
+		zap.Duration("limit", limit),
+		zap.Int("switch_count", s.SwitchCount),
+	)
+	return true
 }
 
 // needForceCacheBilling 判断 failover 时是否需要强制缓存计费。

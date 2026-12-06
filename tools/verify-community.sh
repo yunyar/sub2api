@@ -19,6 +19,7 @@ fi
 "${pnpm_cmd[@]}" --dir frontend run typecheck
 "${pnpm_cmd[@]}" --dir frontend exec vitest run \
   src/api/__tests__/communityQRCodes.spec.ts \
+  src/components/account/__tests__/autoPauseProbe.spec.ts \
   src/api/__tests__/admin.autoGroups.spec.ts \
   src/views/admin/__tests__/AutoGroupsView.spec.ts \
   src/views/admin/__tests__/groupsOfficialPricing.spec.ts \

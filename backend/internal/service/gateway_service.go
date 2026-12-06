@@ -713,7 +713,14 @@ type ForwardResult struct {
 	Duration                    time.Duration
 	FirstTokenMs                *int // 首字时间（流式请求）
 	ClientDisconnect            bool // 客户端是否在流式传输过程中断开
-	ReasoningEffort             *string
+	// DownstreamBillingWaived 为 true 时本次请求不向下游用户扣费（流在客户端收到内容前中断、
+	// 或上游原因导致流不完整）。usage 仍会被记录并写入上游扣费异常台账，供管理员向上游核对。
+	DownstreamBillingWaived bool
+	// DownstreamBillingWaiveReason 免扣原因，见 StreamBillingWaive* 常量。
+	DownstreamBillingWaiveReason string
+	// StreamFailureDetail 记录流失败的原始错误（仅用于台账展示）。
+	StreamFailureDetail string
+	ReasoningEffort     *string
 	// RequestedReasoningEffort is the client-requested effort before mapping.
 	RequestedReasoningEffort *string
 	// ServiceTier records the tier requested by the client. OpenAI uses

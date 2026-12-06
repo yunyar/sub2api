@@ -136,6 +136,7 @@ func RegisterAdminRoutes(
 
 		// 定时测试计划
 		registerScheduledTestRoutes(admin, h)
+		registerUpstreamBillingAuditRoutes(admin, h)
 
 		// 渠道管理
 		registerChannelRoutes(admin, h)
@@ -769,6 +770,18 @@ func registerScheduledTestRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	}
 	// Nested under accounts
 	admin.GET("/accounts/:id/scheduled-test-plans", h.Admin.ScheduledTest.ListByAccount)
+}
+
+func registerUpstreamBillingAuditRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	g := admin.Group("/upstream-billing")
+	{
+		g.GET("/anomalies", h.Admin.UpstreamBillingAudit.ListAnomalies)
+		g.GET("/anomalies/summary", h.Admin.UpstreamBillingAudit.SummarizeAnomalies)
+		g.POST("/anomalies/status", h.Admin.UpstreamBillingAudit.UpdateAnomalyStatus)
+		g.GET("/reconciliations", h.Admin.UpstreamBillingAudit.ListReconciliations)
+		g.POST("/reconcile", h.Admin.UpstreamBillingAudit.RunReconcile)
+		g.GET("/auto-pause", h.Admin.UpstreamBillingAudit.AutoPauseStatuses)
+	}
 }
 
 func registerErrorPassthroughRoutes(admin *gin.RouterGroup, h *handler.Handlers) {

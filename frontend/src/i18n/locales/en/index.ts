@@ -8,6 +8,7 @@ import batchImage from './batchImage'
 import admin from './admin'
 import misc from './misc'
 import community from './community'
+import upstreamBilling from './upstreamBilling'
 import playground from './playground'
 import workflow from './workflow'
 import bloom from './bloom'
@@ -28,8 +29,10 @@ export default {
   ...playground,
   ...workflow,
   ...community,
+  adminUpstreamBilling: upstreamBilling.adminUpstreamBilling,
   nav: {
     ...common.nav,
     ...community.nav,
+    ...upstreamBilling.nav,
   },
 }

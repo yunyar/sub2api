@@ -859,16 +859,22 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	var usage *ClaudeUsage
 	var firstTokenMs *int
 	var clientDisconnect bool
+	var streamWaiveReason string
 	if reqStream {
 		writerSizeBeforeStream := c.Writer.Size()
 		streamResult, err := s.handleStreamingResponse(ctx, resp, c, account, startTime, originalModel, reqModel, shouldMimicClaudeCode)
 		if err != nil {
 			var sseErr *sseStreamErrorEventError
-			if errors.As(err, &sseErr) {
+			if errors.As(err, &sseErr) && (streamResult == nil || !streamResult.clientDisconnect) {
+				// 上游流内错误事件：不向下游计费，但上游可能已按 message_start 计量，写入上游扣费异常台账。
+				if streamResult != nil {
+					s.recordUpstreamBillingAnomaly(ctx, c, account, originalModel, mappedModel, resp, streamResult.usage, UpstreamAnomalyStreamErrorEvent, truncateString(sseErr.RawData, 512))
+				}
 				return nil, s.sseStreamErrorEventFailover(ctx, c, account, resp, sseErr.RawData, reqModel, c.Writer.Size() != writerSizeBeforeStream)
 			}
 			// 流中断（缺失 terminal 事件、读错误、数据间隔超时等）时保留已观测到的
-			// usage 与错误一起返回，handler 在错误处理完成后照常提交 usage 记录。
+			// usage 与错误一起返回；是否向下游计费由 partialStreamUsageResult 的免扣判定决定，
+			// 免扣的 usage 进入上游扣费异常台账。
 			if partial := partialStreamUsageResult(c, resp, streamResult, originalModel, mappedModel, startTime, err); partial != nil {
 				return partial, err
 			}
@@ -877,6 +883,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		usage = streamResult.usage
 		firstTokenMs = streamResult.firstTokenMs
 		clientDisconnect = streamResult.clientDisconnect
+		streamWaiveReason = completedStreamWaiveReason(streamResult)
 	} else {
 		usage, err = s.handleNonStreamingResponse(ctx, resp, c, account, originalModel, reqModel)
 		if err != nil {
@@ -897,6 +904,8 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  firstTokenMs,
 		ClientDisconnect:              clientDisconnect,
+		DownstreamBillingWaived:       streamWaiveReason != "",
+		DownstreamBillingWaiveReason:  streamWaiveReason,
 	}, nil
 }
 

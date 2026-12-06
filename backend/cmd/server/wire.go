@@ -123,6 +123,8 @@ func provideCleanup(
 	grokOAuth *service.GrokOAuthService,
 	openAIGateway *service.OpenAIGatewayService,
 	scheduledTestRunner *service.ScheduledTestRunnerService,
+	autoPauseProbe *service.AccountAutoPauseProbeService,
+	upstreamBillingAudit *service.UpstreamBillingAuditService,
 	backupSvc *service.BackupService,
 	paymentOrderExpiry *service.PaymentOrderExpiryService,
 	channelMonitorRunner *service.ChannelMonitorRunner,
@@ -374,6 +376,18 @@ func provideCleanup(
 			{"ScheduledTestRunnerService", func() error {
 				if scheduledTestRunner != nil {
 					scheduledTestRunner.Stop()
+				}
+				return nil
+			}},
+			{"AccountAutoPauseProbeService", func() error {
+				if autoPauseProbe != nil {
+					autoPauseProbe.Stop()
+				}
+				return nil
+			}},
+			{"UpstreamBillingAuditService", func() error {
+				if upstreamBillingAudit != nil {
+					upstreamBillingAudit.Stop()
 				}
 				return nil
 			}},

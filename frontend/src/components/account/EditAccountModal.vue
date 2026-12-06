@@ -1681,6 +1681,9 @@
         </div>
       </div>
 
+      <!-- Auto pause + probe -->
+      <AutoPauseProbeSettings v-model="autoPauseProbe" />
+
       <!-- Temp Unschedulable Rules -->
       <div class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4">
         <div class="mb-3 flex items-center justify-between">
@@ -3464,6 +3467,8 @@ import {
   type OpenAIImageSizeTier
 } from '@/components/account/openaiImageSizeTiers'
 import Toggle from '@/components/common/Toggle.vue'
+import AutoPauseProbeSettings from './AutoPauseProbeSettings.vue'
+import { applyAutoPauseProbeForm, defaultAutoPauseProbeForm, loadAutoPauseProbeForm, type AutoPauseProbeForm } from './autoPauseProbe'
 import Icon from '@/components/icons/Icon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
@@ -4168,6 +4173,7 @@ const antigravityWhitelistModels = ref<string[]>([])
 const antigravityModelMappings = ref<ModelMapping[]>([])
 const isSyncingAntigravityUpstream = ref(false)
 const tempUnschedEnabled = ref(false)
+const autoPauseProbe = ref<AutoPauseProbeForm>(defaultAutoPauseProbeForm())
 const accountSchedulingThresholdOverrideEnabled = ref(false)
 const accountSchedulingThresholdOverrideValue = ref(100)
 const ACCOUNT_SCHEDULING_THRESHOLD_CREDENTIAL_KEY = 'account_scheduling_threshold'
@@ -5353,6 +5359,10 @@ const buildTempUnschedRules = (rules: TempUnschedRuleForm[]) => {
 }
 
 const applyTempUnschedConfig = (credentials: Record<string, unknown>) => {
+  if (!applyAutoPauseProbeForm(credentials, autoPauseProbe.value)) {
+    appStore.showError(t('admin.accounts.autoPauseProbe.invalid'))
+    return false
+  }
   if (!tempUnschedEnabled.value) {
     delete credentials.temp_unschedulable_enabled
     delete credentials.temp_unschedulable_rules
@@ -5434,6 +5444,7 @@ const applyAccountSchedulingThresholdOverridePatch = (
 }
 
 function loadTempUnschedRules(credentials?: Record<string, unknown>) {
+  autoPauseProbe.value = loadAutoPauseProbeForm(credentials)
   tempUnschedEnabled.value = credentials?.temp_unschedulable_enabled === true
   const rawRules = credentials?.temp_unschedulable_rules
   if (!Array.isArray(rawRules)) {

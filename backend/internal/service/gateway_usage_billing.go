@@ -12,6 +12,7 @@ import (
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"go.uber.org/zap"
 )
 
 func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
@@ -894,6 +895,23 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		addCacheStorageToAccountStatsCost(usageLog, cacheStorageCost)
 	}
 
+	// 流未正常完成（上游原因中断 / 客户端在收到内容前离开）：不向下游扣费，
+	// 仍写入 usage_log（actual_cost=0，保留标准成本用于账号成本与上游对账），并进入上游扣费异常台账。
+	if shouldWaiveDownstreamBilling(s.cfg, result) {
+		waived := usageLog.ActualCost
+		usageLog.ActualCost = 0
+		s.recordWaivedUsageAnomaly(ctx, result, usageLog, account, waived)
+		logger.FromContext(ctx).Warn("gateway.downstream_billing_waived",
+			zap.Int64("account_id", account.ID),
+			zap.String("reason", result.DownstreamBillingWaiveReason),
+			zap.Float64("waived_actual_cost", waived),
+			zap.String("stream_error", result.StreamFailureDetail),
+		)
+		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
+		return nil
+	}
+	s.rateLimitService.RecordAutoPauseSuccess(account.ID)
+
 	simpleModeKeyRateLimitOnly := simpleModeKeyRateLimitBillingEnabled(s.cfg, apiKey)
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && !simpleModeKeyRateLimitOnly {
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
@@ -935,6 +953,19 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
 
 	return nil
+}
+
+// shouldWaiveDownstreamBilling 判定本次结果是否向下游免扣。
+// gateway.bill_incomplete_stream_without_content=true 时恢复旧行为：客户端在收到内容前离开也照常计费。
+func shouldWaiveDownstreamBilling(cfg *config.Config, result *ForwardResult) bool {
+	if result == nil || !result.DownstreamBillingWaived {
+		return false
+	}
+	if cfg != nil && cfg.Gateway.BillIncompleteStreamWithoutContent &&
+		result.DownstreamBillingWaiveReason == StreamBillingWaiveClientGoneBeforeContent {
+		return false
+	}
+	return true
 }
 
 // recordUsageMultipliers 返回 token / 图片售价倍率（用户专属 > 分组默认 > 系统默认，token 倍率叠加高峰因子）

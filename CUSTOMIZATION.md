@@ -51,6 +51,48 @@ language label. Download buttons produce local files from the returned content;
 they do not execute code, fetch arbitrary URLs, or imply an upstream sandbox.
 These textual artifacts inherit the conversation's seven-day retention.
 
+## Stream billing protection and upstream billing audit
+
+Downstream users are not charged when a streaming request does not finish
+normally:
+
+- the upstream ends the stream without a terminal event, errors mid-stream, or
+  stalls past the data interval timeout; or
+- the client disconnects before any `content_block` event was delivered (for
+  example while waiting for the first token). The gateway then stops reading
+  the upstream instead of draining it for billing.
+
+A client that cancels after receiving content is still billed for the observed
+usage. `gateway.bill_incomplete_stream_without_content: true` restores the
+previous behaviour for the "client gone before content" case only. Waived
+requests are still written to `usage_logs` with `actual_cost = 0` and their
+standard cost, and are recorded in `upstream_billing_anomalies`.
+
+`gateway.failover_max_elapsed_seconds` (default 60, 0 disables) caps how long a
+single request may spend on same-account retries, account switches and backoff.
+Explicit upstream balance / quota exhaustion (for example "withholding failed")
+is never retried on the same account.
+
+The admin page `/admin/upstream-billing` shows:
+
+- the anomaly ledger: requests the upstream likely metered but downstream was
+  not charged, with estimated upstream cost, CSV export and dispute status;
+- daily reconciliation for sub2api-compatible upstreams whose upstream billing
+  probe succeeds: upstream `/v1/usage` daily requests, standard cost, charged
+  amount and observed rate versus local records and the agreed rate. Mismatches
+  and a claimable estimate are flagged; it runs hourly and on demand;
+- accounts currently auto-paused.
+
+## Account auto pause and probe
+
+Opt-in per account (account edit dialog). When the upstream returns "no
+available accounts" or quota / balance limits (402, 429, insufficient quota,
+withholding failed, ...) the configured number of times in a row, the account is
+temporarily unschedulable and probed with the account test at the configured
+interval (10-86400 s, optional probe model). A successful probe resumes it; a
+successful request resets the counter. This works for pool-mode accounts too.
+Disabling the feature or clearing the pause manually stops probing.
+
 ## Synchronizing upstream
 
 Use the `sub2api-sync-upstream` skill for publication: preserve published custom

@@ -666,6 +666,36 @@ func ProvideScheduledTestService(
 	return NewScheduledTestService(planRepo, resultRepo)
 }
 
+// ProvideAccountAutoPauseProbeService creates and starts the per-account auto pause / probe service.
+func ProvideAccountAutoPauseProbeService(
+	rateLimitSvc *RateLimitService,
+	accountRepo AccountRepository,
+	accountTestSvc *AccountTestService,
+) *AccountAutoPauseProbeService {
+	svc := NewAccountAutoPauseProbeService(rateLimitSvc, accountRepo, accountTestSvc)
+	rateLimitSvc.SetAutoPauseProbeService(svc)
+	svc.Start()
+	return svc
+}
+
+// ProvideUpstreamBillingAuditService creates and starts the upstream billing audit service.
+func ProvideUpstreamBillingAuditService(
+	repo UpstreamBillingAuditRepository,
+	accountRepo AccountRepository,
+	accountTestSvc *AccountTestService,
+	rateLimitSvc *RateLimitService,
+	cfg *config.Config,
+) *UpstreamBillingAuditService {
+	tz := ""
+	if cfg != nil {
+		tz = cfg.Timezone
+	}
+	svc := NewUpstreamBillingAuditService(repo, accountRepo, accountTestSvc, tz)
+	rateLimitSvc.SetUpstreamBillingAuditService(svc)
+	svc.Start()
+	return svc
+}
+
 // ProvideScheduledTestRunnerService creates and starts ScheduledTestRunnerService.
 func ProvideScheduledTestRunnerService(
 	planRepo ScheduledTestPlanRepository,
@@ -985,6 +1015,8 @@ var ProviderSet = wire.NewSet(
 	ProvideIdempotencyCleanupService,
 	ProvideScheduledTestService,
 	ProvideScheduledTestRunnerService,
+	ProvideAccountAutoPauseProbeService,
+	ProvideUpstreamBillingAuditService,
 	NewGroupCapacityService,
 	NewChannelService,
 	wire.Bind(new(ChannelCacheInvalidator), new(*ChannelService)),

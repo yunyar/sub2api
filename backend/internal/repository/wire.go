@@ -74,8 +74,9 @@ var ProviderSet = wire.NewSet(
 	NewCompositeModelRouteRepository,
 	NewAccountRepository,
 	NewAdminAccountRepository,
-	NewScheduledTestPlanRepository,   // 定时测试计划仓储
-	NewScheduledTestResultRepository, // 定时测试结果仓储
+	NewScheduledTestPlanRepository,    // 定时测试计划仓储
+	NewUpstreamBillingAuditRepository, // 上游扣费审计仓储
+	NewScheduledTestResultRepository,  // 定时测试结果仓储
 	NewProxyRepository,
 	NewRedeemCodeRepositoryWithDB,
 	NewPromoCodeRepository,

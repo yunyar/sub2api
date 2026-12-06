@@ -88,6 +88,7 @@ func NewGatewayHandler(
 		if cfg.Gateway.MaxAccountSwitches > 0 {
 			maxAccountSwitches = cfg.Gateway.MaxAccountSwitches
 		}
+		SetFailoverMaxElapsed(time.Duration(cfg.Gateway.FailoverMaxElapsedSeconds) * time.Second)
 		if cfg.Gateway.MaxAccountSwitchesGemini > 0 {
 			maxAccountSwitchesGemini = cfg.Gateway.MaxAccountSwitchesGemini
 		}

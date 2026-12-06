@@ -31,6 +31,10 @@ type RateLimitService struct {
 	settingService        *SettingService
 	tokenCacheInvalidator TokenCacheInvalidator
 	runtimeBlocker        AccountRuntimeBlocker
+	// autoPauseProbe 账号级「连续无可用账号 / 额度受限 → 自动暂停 + 主动探测」（账号需自行开启）。
+	autoPauseProbe *AccountAutoPauseProbeService
+	// upstreamBillingAudit 上游扣费异常台账 / 对账。
+	upstreamBillingAudit *UpstreamBillingAuditService
 	// ollamaCloudUsageProbe is the optional Ollama Cloud usage probe scheduler
 	// injected via SetOllamaCloudUsageProbeScheduler. See
 	// ratelimit_service_ollama_429.go for how real-Ollama 429s schedule an async
@@ -142,6 +146,85 @@ func (s *RateLimitService) IsOpenAIAdvancedSchedulerStickyWeightedEnabled(ctx co
 	}
 	gateway := &OpenAIGatewayService{rateLimitService: s}
 	return gateway.isOpenAIAdvancedSchedulerStickyWeightedEnabled(ctx)
+}
+
+// SetAutoPauseProbeService 注入账号自动暂停探测服务。
+func (s *RateLimitService) SetAutoPauseProbeService(svc *AccountAutoPauseProbeService) {
+	s.autoPauseProbe = svc
+}
+
+// AutoPauseProbeService 返回账号自动暂停探测服务（可能为 nil）。
+func (s *RateLimitService) AutoPauseProbeService() *AccountAutoPauseProbeService {
+	if s == nil {
+		return nil
+	}
+	return s.autoPauseProbe
+}
+
+// SetUpstreamBillingAuditService 注入上游扣费审计服务。
+func (s *RateLimitService) SetUpstreamBillingAuditService(svc *UpstreamBillingAuditService) {
+	s.upstreamBillingAudit = svc
+}
+
+// UpstreamBillingAudit 返回上游扣费审计服务（可能为 nil）。
+func (s *RateLimitService) UpstreamBillingAudit() *UpstreamBillingAuditService {
+	if s == nil {
+		return nil
+	}
+	return s.upstreamBillingAudit
+}
+
+// RecordAutoPauseFailure 记录一次可能触发自动暂停的上游失败。
+func (s *RateLimitService) RecordAutoPauseFailure(ctx context.Context, account *Account, statusCode int, body []byte) {
+	if s == nil || s.autoPauseProbe == nil {
+		return
+	}
+	s.autoPauseProbe.RecordFailure(ctx, account, statusCode, body)
+}
+
+// RecordAutoPauseStreamError 记录流内的上游错误事件（data: {"type":"error",...}）。
+func (s *RateLimitService) RecordAutoPauseStreamError(ctx context.Context, account *Account, data []byte) {
+	if s == nil || s.autoPauseProbe == nil {
+		return
+	}
+	statusCode := 0
+	switch gjson.GetBytes(data, "error.type").String() {
+	case "insufficient_quota", "billing_error":
+		statusCode = http.StatusPaymentRequired
+	case "rate_limit_error":
+		statusCode = http.StatusTooManyRequests
+	case "overloaded_error":
+		statusCode = 529
+	}
+	s.autoPauseProbe.RecordFailure(ctx, account, statusCode, data)
+}
+
+// RecordAutoPauseSuccess 账号成功完成请求时清零连续失败计数。
+func (s *RateLimitService) RecordAutoPauseSuccess(accountID int64) {
+	if s == nil || s.autoPauseProbe == nil {
+		return
+	}
+	s.autoPauseProbe.RecordSuccess(accountID)
+}
+
+// setAccountTempUnschedulable 账号级临时不可调度（DB + 缓存 + 运行时调度屏蔽）。
+func (s *RateLimitService) setAccountTempUnschedulable(ctx context.Context, account *Account, until time.Time, reason, blockReason string) error {
+	if s == nil || account == nil {
+		return nil
+	}
+	s.notifyAccountSchedulingBlocked(account, until, blockReason)
+	if err := s.accountRepo.SetTempUnschedulable(ctx, account.ID, until, reason); err != nil {
+		return err
+	}
+	if s.tempUnschedCache != nil {
+		var state TempUnschedState
+		if err := json.Unmarshal([]byte(reason), &state); err == nil {
+			if err := s.tempUnschedCache.SetTempUnsched(ctx, account.ID, &state); err != nil {
+				slog.Warn("temp_unsched_cache_set_failed", "account_id", account.ID, "error", err)
+			}
+		}
+	}
+	return nil
 }
 
 func (s *RateLimitService) notifyAccountSchedulingBlocked(account *Account, until time.Time, reason string) {
@@ -332,6 +415,9 @@ func (s *RateLimitService) CheckErrorPolicy(ctx context.Context, account *Accoun
 // 返回是否应该停止该账号的调度
 func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Account, statusCode int, headers http.Header, responseBody []byte, requestedModel ...string) (shouldDisable bool) {
 	ctx = withTempUnschedulableModel(ctx, requestedModel)
+	// 账号自动暂停计数必须先于池模式 / 自定义错误码的早退：池模式账号同样需要在
+	// 上游持续「无可用账号 / 额度不足」时被暂停。
+	s.RecordAutoPauseFailure(ctx, account, statusCode, responseBody)
 	// Team 联动熔断必须先于池模式/自定义错误码/临时不可调度的各类早退；
 	// 同请求内与 fastpath 调用点的重复触发由方法内去重吸收。
 	s.maybeHandleOpenAITeamLinkedError(ctx, account, statusCode, responseBody)

@@ -1635,6 +1635,8 @@ func TestGatewayService_AnthropicAPIKeyPassthrough_StreamingTimeoutAfterClientDi
 			Gateway: config.GatewayConfig{
 				StreamDataIntervalTimeout: 1,
 				MaxLineSize:               defaultMaxLineSize,
+				// 旧行为开关：客户端未收到内容就断开时仍继续读取上游并计费。
+				BillIncompleteStreamWithoutContent: true,
 			},
 		},
 		rateLimitService: &RateLimitService{},
@@ -1706,7 +1708,8 @@ func TestGatewayService_AnthropicAPIKeyPassthrough_StreamingUpstreamReadErrorAft
 	svc := &GatewayService{
 		cfg: &config.Config{
 			Gateway: config.GatewayConfig{
-				MaxLineSize: defaultMaxLineSize,
+				MaxLineSize:                        defaultMaxLineSize,
+				BillIncompleteStreamWithoutContent: true,
 			},
 		},
 	}

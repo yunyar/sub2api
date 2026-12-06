@@ -547,7 +547,8 @@ func (s *GatewayService) handleRetryExhaustedSideEffects(ctx context.Context, re
 		}
 		logger.LegacyPrintf("service.gateway", "Account %d: marked as error after %d retries for status %d", account.ID, maxRetryAttempts, statusCode)
 	} else {
-		// API Key 未配置错误码：不标记账号状态
+		// API Key 未配置错误码：不标记账号状态（账号自行开启的自动暂停探测除外）
+		s.rateLimitService.RecordAutoPauseFailure(ctx, account, statusCode, body)
 		logger.LegacyPrintf("service.gateway", "Account %d: upstream error %d after %d retries (not marking account)", account.ID, statusCode, maxRetryAttempts)
 	}
 }
@@ -676,6 +677,9 @@ type streamingResult struct {
 	usage            *ClaudeUsage
 	firstTokenMs     *int
 	clientDisconnect bool // 客户端是否在流式传输过程中断开
+	// contentDelivered 表示至少一个 content_block 事件已成功写给客户端。
+	// 只有 message_start / ping 而没有任何内容时为 false。
+	contentDelivered bool
 }
 
 // hasObservedTokens 报告流式过程中是否已观测到任何上游计量的 token。
@@ -704,7 +708,7 @@ func partialStreamUsageResult(c *gin.Context, resp *http.Response, streamResult 
 	if errors.As(err, &failoverErr) {
 		return nil
 	}
-	return &ForwardResult{
+	result := &ForwardResult{
 		RequestID:                     resp.Header.Get("x-request-id"),
 		UpstreamHeaders:               resp.Header,
 		Usage:                         *streamResult.usage,
@@ -718,6 +722,68 @@ func partialStreamUsageResult(c *gin.Context, resp *http.Response, streamResult 
 		FirstTokenMs:                  streamResult.firstTokenMs,
 		ClientDisconnect:              streamResult.clientDisconnect,
 	}
+	if err != nil {
+		result.StreamFailureDetail = truncateString(err.Error(), 512)
+	}
+	result.DownstreamBillingWaiveReason = incompleteStreamWaiveReason(streamResult)
+	result.DownstreamBillingWaived = result.DownstreamBillingWaiveReason != ""
+	return result
+}
+
+const (
+	// StreamBillingWaiveUpstreamIncomplete 上游原因导致流不完整（缺少结束事件、读错误、
+	// 数据间隔超时、上游错误事件），下游不扣费。
+	StreamBillingWaiveUpstreamIncomplete = "upstream_stream_incomplete"
+	// StreamBillingWaiveClientGoneBeforeContent 客户端在收到任何内容前断开（如首包等待超时），下游不扣费。
+	StreamBillingWaiveClientGoneBeforeContent = "client_gone_before_content"
+)
+
+// errClientGoneBeforeContent 表示客户端在收到任何内容前已断开，网关停止读取上游，不再为无人接收的响应计费。
+var errClientGoneBeforeContent = errors.New("stream usage incomplete: client disconnected before any content was delivered")
+
+// incompleteStreamWaiveReason 决定一个未正常结束的流是否向下游免扣：
+//   - 客户端在收到内容后主动断开：按已观测 usage 计费（返回空串）；
+//   - 客户端在收到任何内容前断开：免扣；
+//   - 其他（上游原因中断）：免扣。
+func incompleteStreamWaiveReason(streamResult *streamingResult) string {
+	if streamResult == nil {
+		return StreamBillingWaiveUpstreamIncomplete
+	}
+	if streamResult.clientDisconnect {
+		if streamResult.contentDelivered {
+			return ""
+		}
+		return StreamBillingWaiveClientGoneBeforeContent
+	}
+	return StreamBillingWaiveUpstreamIncomplete
+}
+
+// completedStreamWaiveReason 用于上游正常结束、但客户端在收到任何内容前已断开（网关继续读完上游）的情形。
+func completedStreamWaiveReason(streamResult *streamingResult) string {
+	if streamResult != nil && streamResult.clientDisconnect && !streamResult.contentDelivered {
+		return StreamBillingWaiveClientGoneBeforeContent
+	}
+	return ""
+}
+
+// anthropicSSEDataIsContent 判断一个 Anthropic SSE data 负载是否为真正的内容事件。
+func anthropicSSEDataIsContent(data string) bool {
+	if !strings.Contains(data, `"content_block_`) {
+		return false
+	}
+	switch gjson.Get(data, "type").String() {
+	case "content_block_start", "content_block_delta":
+		return true
+	}
+	return false
+}
+
+// anthropicSSEDataIsError 识别没有 `event: error` 行、只有 data 且 type=error 的错误事件。
+func anthropicSSEDataIsError(data string) bool {
+	if !strings.Contains(data, `"error"`) {
+		return false
+	}
+	return gjson.Get(data, "type").String() == "error"
 }
 
 // SSE fast-path predicates. Package-level byte slices keep the per-event
@@ -902,6 +968,8 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	needModelReplace := originalModel != mappedModel
 	clientModel := compositeClientModel(ctx, "")
 	clientDisconnected := false // 客户端断开标志，断开后继续读取上游以获取完整usage
+	contentDelivered := false   // 是否已向客户端成功写出过内容事件
+	billNoContent := s.cfg != nil && s.cfg.Gateway.BillIncompleteStreamWithoutContent
 	toolNameRestorer := newToolNameStreamRestorer(toolNameRewriteFromContext(c))
 	sawTerminalEvent := false
 	useNoopDeltaKeepalive := c != nil && c.Request != nil && shouldUseClaudeCodeNoopDeltaKeepalive(c.GetHeader("User-Agent"))
@@ -928,7 +996,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			}
 		}
 
-		if eventName == "error" {
+		if eventName == "error" || (eventName == "" && anthropicSSEDataIsError(dataLine)) {
 			return nil, dataLine, nil, &sseStreamErrorEventError{RawData: dataLine}
 		}
 
@@ -1154,6 +1222,12 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	}
 
 	for {
+		if clientDisconnected && !contentDelivered && !billNoContent {
+			// 客户端在收到任何内容前已经离开（例如首包等待超时）：不再为无人接收的
+			// 响应继续读取上游，也不向下游计费；已观测 usage 进入上游异常台账。
+			logger.LegacyPrintf("service.gateway", "Client disconnected before any content was delivered, stop draining upstream: account=%d", account.ID)
+			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: true}, errClientGoneBeforeContent
+		}
 		select {
 		case ev, ok := <-events:
 			if ok {
@@ -1163,29 +1237,29 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				// 上游完成，返回结果
 				flushCarry()
 				if !sawTerminalEvent {
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, fmt.Errorf("stream usage incomplete: missing terminal event")
+					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: clientDisconnected}, fmt.Errorf("stream usage incomplete: missing terminal event")
 				}
-				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
+				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: clientDisconnected}, nil
 			}
 			if ev.err != nil {
 				if sawTerminalEvent {
 					flushCarry()
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
+					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: clientDisconnected}, nil
 				}
 				// 检测 context 取消（客户端断开会导致 context 取消，进而影响上游读取）
 				if errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete: %w", ev.err)
+					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: true}, fmt.Errorf("stream usage incomplete: %w", ev.err)
 				}
 				// 客户端已通过写入失败检测到断开，上游也出错了，返回已收集的 usage
 				if clientDisconnected {
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete after disconnect: %w", ev.err)
+					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: true}, fmt.Errorf("stream usage incomplete after disconnect: %w", ev.err)
 				}
 				// 客户端未断开，正常的错误处理
 				if errors.Is(ev.err, bufio.ErrTooLong) {
 					logger.LegacyPrintf("service.gateway", "SSE line too long: account=%d max_size=%d error=%v", account.ID, maxLineSize, ev.err)
 					flushCarry()
 					sendErrorEvent("response_too_large", fmt.Sprintf("upstream SSE line exceeded %d bytes", maxLineSize))
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, ev.err
+					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered}, ev.err
 				}
 				// 上游中途读错误（unexpected EOF / connection reset 等，常见于 HTTP/2 GOAWAY）：
 				// 若尚未向客户端写过任何字节，包成 UpstreamFailoverError 让 handler 层走 failover/重试。
@@ -1211,7 +1285,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				}
 				flushCarry()
 				sendErrorEvent("stream_read_error", disconnectMsg)
-				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("stream read error: %w", ev.err)
+				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered}, fmt.Errorf("stream read error: %w", ev.err)
 			}
 			line := ev.line
 			trimmed := strings.TrimSpace(line)
@@ -1226,10 +1300,12 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				pendingEventLines = pendingEventLines[:0]
 				if err != nil {
 					if clientDisconnected {
-						return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
+						return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: true}, fmt.Errorf("stream usage incomplete after disconnect: %w", err)
 					}
 					flushCarry()
-					return nil, err
+					// 保留已观测 usage（例如 message_start 中的缓存写），供上游扣费异常台账使用；
+					// 调用方对 sseStreamErrorEventError 一律走 failover，不向下游计费。
+					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered}, err
 				}
 
 				// usage 与首 token 时间按原事件算一次，还原器可能把这一事件拆成多个块或整段扣住。
@@ -1243,6 +1319,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					}
 				}
 
+				isContentEvent := data != "" && anthropicSSEDataIsContent(data)
 				if toolNameRestorer == nil {
 					for _, block := range outputBlocks {
 						writeRestoredBlock(block)
@@ -1280,6 +1357,9 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 						}
 					}
 				}
+				if isContentEvent && len(outputBlocks) > 0 && !clientDisconnected {
+					contentDelivered = true
+				}
 				continue
 			}
 
@@ -1291,7 +1371,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				continue
 			}
 			if clientDisconnected {
-				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete after timeout")
+				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: true}, fmt.Errorf("stream usage incomplete after timeout")
 			}
 			logger.LegacyPrintf("service.gateway", "Stream data interval timeout: account=%d model=%s interval=%s", account.ID, originalModel, streamInterval)
 			// 处理流超时，可能标记账户为临时不可调度或错误状态
@@ -1300,7 +1380,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			}
 			flushCarry()
 			sendErrorEvent("stream_timeout", fmt.Sprintf("upstream stream idle for %s", streamInterval))
-			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("stream data interval timeout")
+			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered}, fmt.Errorf("stream data interval timeout")
 
 		case <-keepaliveCh:
 			if clientDisconnected {

@@ -1197,6 +1197,12 @@ type GatewayConfig struct {
 	MaxAccountSwitchesGemini int `mapstructure:"max_account_switches_gemini"`
 	// Gemini 同账号重试次数（429/5xx 等可重试错误在换号前对同一账号的重发次数，不含首次请求）
 	MaxSameAccountRetriesGemini int `mapstructure:"max_same_account_retries_gemini"`
+	// FailoverMaxElapsedSeconds: 单个请求 failover（同账号重试 + 换号 + 退避）的总时长上限（秒），0 表示不限制。
+	// 超过后不再发起新的上游尝试，直接向客户端返回错误，避免首包被重试拖到分钟级。
+	FailoverMaxElapsedSeconds int `mapstructure:"failover_max_elapsed_seconds"`
+	// BillIncompleteStreamWithoutContent: 流式请求在客户端尚未收到任何内容（content delta）时中断或客户端已断开，
+	// 是否仍按已观测到的 usage（含 message_start 中的缓存写）计费。默认 false：不计费。
+	BillIncompleteStreamWithoutContent bool `mapstructure:"bill_incomplete_stream_without_content"`
 
 	// Let the upstream decide whether to stream thought summaries on Antigravity Gemini compatibility requests.
 	AntigravityGeminiOmitIncludeThoughts bool `mapstructure:"antigravity_gemini_omit_include_thoughts"`
@@ -2557,6 +2563,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.max_account_switches", 10)
 	viper.SetDefault("gateway.max_account_switches_gemini", 3)
 	viper.SetDefault("gateway.max_same_account_retries_gemini", 4)
+	viper.SetDefault("gateway.failover_max_elapsed_seconds", 60)
+	viper.SetDefault("gateway.bill_incomplete_stream_without_content", false)
 	viper.SetDefault("gateway.force_codex_cli", false)
 	viper.SetDefault("gateway.disable_codex_identity_enforcement", false)
 	viper.SetDefault("gateway.disable_codex_originator_normalization", false)
@@ -3587,6 +3595,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.ConcurrencySlotTTLMinutes <= 0 {
 		return fmt.Errorf("gateway.concurrency_slot_ttl_minutes must be positive")
+	}
+	if c.Gateway.FailoverMaxElapsedSeconds < 0 {
+		return fmt.Errorf("gateway.failover_max_elapsed_seconds must be non-negative")
 	}
 	if c.Gateway.StreamDataIntervalTimeout < 0 {
 		return fmt.Errorf("gateway.stream_data_interval_timeout must be non-negative")

@@ -2641,6 +2641,9 @@
         </template>
       </div>
 
+      <!-- Auto pause + probe -->
+      <AutoPauseProbeSettings v-model="autoPauseProbe" />
+
       <!-- Temp Unschedulable Rules -->
       <div class="border-t border-gray-200 pt-4 dark:border-dark-600 space-y-4">
         <div class="mb-3 flex items-center justify-between">
@@ -4194,6 +4197,8 @@ import GroupSelector from '@/components/common/GroupSelector.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import Toggle from '@/components/common/Toggle.vue'
+import AutoPauseProbeSettings from './AutoPauseProbeSettings.vue'
+import { applyAutoPauseProbeForm, defaultAutoPauseProbeForm, type AutoPauseProbeForm } from './autoPauseProbe'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'
 import CnBaseUrlPresets from '@/components/account/CnBaseUrlPresets.vue'
 import { applyExplicitCacheUpstreamCredentials, isOfficialGeminiBaseUrl } from '@/utils/geminiExplicitCache'
@@ -4839,6 +4844,7 @@ watch(vertexAuthMode, () => {
   vertexApiKey.value = ''
 })
 const tempUnschedEnabled = ref(false)
+const autoPauseProbe = ref<AutoPauseProbeForm>(defaultAutoPauseProbeForm())
 const tempUnschedRules = ref<TempUnschedRuleForm[]>([])
 const getModelMappingKey = createStableObjectKeyResolver<ModelMapping>('create-model-mapping')
 const getOpenAICompactModelMappingKey = createStableObjectKeyResolver<ModelMapping>('create-openai-compact-model-mapping')
@@ -5512,6 +5518,10 @@ const buildTempUnschedRules = (rules: TempUnschedRuleForm[]) => {
 }
 
 const applyTempUnschedConfig = (credentials: Record<string, unknown>) => {
+  if (!applyAutoPauseProbeForm(credentials, autoPauseProbe.value)) {
+    appStore.showError(t('admin.accounts.autoPauseProbe.invalid'))
+    return false
+  }
   if (!tempUnschedEnabled.value) {
     delete credentials.temp_unschedulable_enabled
     delete credentials.temp_unschedulable_rules
@@ -5775,6 +5785,7 @@ const resetForm = () => {
   vertexApiKey.value = ''
   tempUnschedEnabled.value = false
   tempUnschedRules.value = []
+  autoPauseProbe.value = defaultAutoPauseProbeForm()
   geminiOAuthType.value = 'code_assist'
   geminiTierGoogleOne.value = 'google_one_free'
   geminiTierGcp.value = 'gcp_standard'
@@ -7425,6 +7436,10 @@ const handleCookieAuth = async (sessionKey: string) => {
       appStore.showError(t('admin.accounts.tempUnschedulable.rulesInvalid'))
       return
     }
+    if (!applyAutoPauseProbeForm({}, autoPauseProbe.value)) {
+      appStore.showError(t('admin.accounts.autoPauseProbe.invalid'))
+      return
+    }
 
     const endpoint =
       addMethod.value === 'oauth'
@@ -7509,6 +7524,7 @@ const handleCookieAuth = async (sessionKey: string) => {
           credentials.temp_unschedulable_enabled = true
           credentials.temp_unschedulable_rules = tempUnschedPayload
         }
+        applyAutoPauseProbeForm(credentials, autoPauseProbe.value)
 
         await adminAPI.accounts.create({
           name: accountName,

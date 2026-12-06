@@ -619,6 +619,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/upstream-billing',
+    name: 'AdminUpstreamBilling',
+    component: () => import('@/views/admin/UpstreamBillingView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Upstream Billing Audit',
+      titleKey: 'adminUpstreamBilling.title',
+      descriptionKey: 'adminUpstreamBilling.description'
+    }
+  },
+  {
     path: '/admin/community-qrcodes',
     name: 'AdminCommunityQRCodes',
     component: () => import('@/views/admin/CommunityQRCodesView.vue'),

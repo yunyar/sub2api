@@ -468,6 +468,17 @@ export default {
         viewTempUnschedDetails: '查看临时不可调度详情',
         tempUnschedulableUntil: '预计 {time} 恢复'
       },
+      autoPauseProbe: {
+        title: '连续无可用 / 额度受限时自动暂停并探测',
+        hint: '开启后，该账号连续返回「无可用账号」或「额度 / 余额不足」达到设定次数时自动暂停调度，并按间隔主动测试，测试通过后自动恢复。',
+        threshold: '连续次数阈值',
+        thresholdHint: '连续命中多少次后暂停（1-1000）',
+        interval: '探测间隔（秒）',
+        intervalHint: '暂停后每隔多少秒测试一次（10-86400）',
+        model: '探测模型（可选）',
+        modelPlaceholder: '留空使用账号测试默认模型',
+        invalid: '自动暂停探测配置无效：次数 1-1000，间隔 10-86400 秒'
+      },
       tempUnschedulable: {
         title: '临时不可调度',
         statusTitle: '临时不可调度状态',

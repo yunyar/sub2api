@@ -418,6 +418,17 @@ export default {
           normal: 'Quota normal'
         },
       },
+      autoPauseProbe: {
+        title: 'Auto pause and probe on no-capacity / quota errors',
+        hint: 'When enabled, the account is paused after the upstream returns "no available accounts" or quota / balance errors the configured number of times in a row, then probed at the interval and resumed once a probe succeeds.',
+        threshold: 'Consecutive failures',
+        thresholdHint: 'Pause after this many consecutive hits (1-1000)',
+        interval: 'Probe interval (seconds)',
+        intervalHint: 'How often to probe while paused (10-86400)',
+        model: 'Probe model (optional)',
+        modelPlaceholder: 'Leave empty to use the default test model',
+        invalid: 'Invalid auto pause settings: failures 1-1000, interval 10-86400 seconds'
+      },
       tempUnschedulable: {
         title: 'Temp Unschedulable',
         statusTitle: 'Temp Unschedulable Status',
