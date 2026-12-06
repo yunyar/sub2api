@@ -1671,10 +1671,6 @@ func TestGatewayService_AnthropicAPIKeyPassthrough_StreamingTimeoutAfterClientDi
 
 func TestGatewayService_AnthropicAPIKeyPassthrough_StreamingContextCanceled(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-
 	svc := &GatewayService{
 		cfg: &config.Config{
 			Gateway: config.GatewayConfig{
@@ -1683,19 +1679,37 @@ func TestGatewayService_AnthropicAPIKeyPassthrough_StreamingContextCanceled(t *t
 		},
 	}
 
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body: &streamReadCloser{
-			err: context.Canceled,
-		},
+	for _, tc := range []struct {
+		name             string
+		clientDisconnect bool
+		readErr          error
+	}{
+		{name: "client canceled", clientDisconnect: true, readErr: context.Canceled},
+		{name: "upstream canceled", readErr: context.Canceled},
+		{name: "upstream timed out", readErr: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			clientCtx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(clientCtx)
+			if tc.clientDisconnect {
+				cancel()
+			}
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       &streamReadCloser{err: tc.readErr},
+			}
+			result, err := svc.handleStreamingResponseAnthropicAPIKeyPassthrough(t.Context(), resp, c, &Account{ID: 3}, time.Now(), "claude-3-7-sonnet-20250219")
+			require.ErrorIs(t, err, tc.readErr)
+			require.NotNil(t, result)
+			require.Equal(t, tc.clientDisconnect, result.clientDisconnect)
+			if !tc.clientDisconnect {
+				require.Equal(t, StreamBillingWaiveUpstreamIncomplete, incompleteStreamWaiveReason(result))
+			}
+		})
 	}
-
-	result, err := svc.handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, &Account{ID: 3}, time.Now(), "claude-3-7-sonnet-20250219")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "stream usage incomplete")
-	require.NotNil(t, result)
-	require.True(t, result.clientDisconnect)
 }
 
 func TestGatewayService_AnthropicAPIKeyPassthrough_StreamingUpstreamReadErrorAfterClientDisconnect(t *testing.T) {
