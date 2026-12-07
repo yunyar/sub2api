@@ -73,6 +73,7 @@ type UpstreamBillingAnomaly struct {
 	CacheCreationTokens   int64      `json:"cache_creation_tokens"`
 	CacheReadTokens       int64      `json:"cache_read_tokens"`
 	EstimatedUpstreamCost *float64   `json:"estimated_upstream_cost,omitempty"`
+	SiteActualCost        *float64   `json:"site_actual_cost,omitempty"`
 	WaivedDownstreamCost  float64    `json:"waived_downstream_cost"`
 	Status                string     `json:"status"`
 	Note                  string     `json:"note"`
@@ -113,6 +114,8 @@ type UpstreamBillingReconciliation struct {
 	LocalCost           float64   `json:"local_cost"`
 	LocalWaivedRequests int64     `json:"local_waived_requests"`
 	LocalWaivedCost     float64   `json:"local_waived_cost"`
+	SiteActualCost      *float64  `json:"site_actual_cost,omitempty"`
+	SiteWaivedCost      *float64  `json:"site_waived_cost,omitempty"`
 	AnomalyRequests     int64     `json:"anomaly_requests"`
 	ExpectedRate        *float64  `json:"expected_rate,omitempty"`
 	ObservedRate        *float64  `json:"observed_rate,omitempty"`
@@ -141,6 +144,8 @@ type UpstreamLocalDailyUsage struct {
 	WaivedCost            float64
 	AnomalyRequests       int64
 	ChargedWaivedRequests int64
+	SiteActualCost        float64
+	SiteWaivedCost        float64
 }
 
 // UpstreamBillingAuditRepository 持久化接口。
@@ -484,6 +489,8 @@ func (s *UpstreamBillingAuditService) ReconcileAccount(ctx context.Context, acco
 			LocalCost:           l.Cost,
 			LocalWaivedRequests: l.WaivedRequests,
 			LocalWaivedCost:     l.WaivedCost,
+			SiteActualCost:      &l.SiteActualCost,
+			SiteWaivedCost:      &l.SiteWaivedCost,
 			AnomalyRequests:     l.AnomalyRequests,
 			ExpectedRate:        expectedRate,
 			CheckedAt:           s.now(),

@@ -64,6 +64,8 @@ func TestUpstreamBillingAuditRepositoryWithPostgres(t *testing.T) {
 	require.Equal(t, "up-a", items[1].UpstreamRequestID)
 	require.NotNil(t, items[1].EstimatedUpstreamCost)
 	require.Nil(t, items[0].UserID)
+	require.Nil(t, items[0].SiteActualCost)
+	require.Nil(t, items[1].SiteActualCost, "missing site usage must not be reported as a zero charge")
 
 	summary, err := repo.SummarizeAnomalies(ctx, service.UpstreamBillingAnomalyFilter{})
 	require.NoError(t, err)
@@ -88,6 +90,7 @@ func TestUpstreamBillingAuditRepositoryWithPostgres(t *testing.T) {
 	require.EqualValues(t, 1, daily[0].WaivedRequests)
 	require.EqualValues(t, 2, daily[0].AnomalyRequests)
 	require.InDelta(t, est, daily[0].WaivedCost, 1e-6)
+	require.InDelta(t, 53.27, daily[0].SiteWaivedCost, 1e-6)
 
 	rate, expected, bal := 0.73, 0.7, 268.87
 	rec := &service.UpstreamBillingReconciliation{
@@ -98,6 +101,8 @@ func TestUpstreamBillingAuditRepositoryWithPostgres(t *testing.T) {
 	require.NoError(t, repo.UpsertReconciliation(ctx, rec))
 	rec.UpstreamBalance = nil
 	rec.Status = service.UpstreamReconcileStatusMismatch
+	siteCharge, siteWaiver := 12.5, 53.27
+	rec.SiteActualCost, rec.SiteWaivedCost = &siteCharge, &siteWaiver
 	require.NoError(t, repo.UpsertReconciliation(ctx, rec))
 
 	recs, err := repo.ListReconciliations(ctx, service.UpstreamBillingReconciliationFilter{AccountID: &acc, OnlyIssue: true})
@@ -106,4 +111,6 @@ func TestUpstreamBillingAuditRepositoryWithPostgres(t *testing.T) {
 	require.Equal(t, service.UpstreamReconcileStatusMismatch, recs[0].Status)
 	require.NotNil(t, recs[0].UpstreamBalance, "balance from an earlier check must be preserved")
 	require.InDelta(t, bal, *recs[0].UpstreamBalance, 1e-6)
+	require.InDelta(t, siteCharge, *recs[0].SiteActualCost, 1e-6)
+	require.InDelta(t, siteWaiver, *recs[0].SiteWaivedCost, 1e-6)
 }

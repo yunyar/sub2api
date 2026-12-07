@@ -26,6 +26,16 @@ function row(overrides: Partial<UpstreamBillingReconciliation> = {}): UpstreamBi
 }
 
 describe('upstream billing audit amounts', () => {
+  it('uses historical site charges and sums variances day by day', () => {
+    const today = row({ status: 'in_progress', site_actual_cost: 900, site_waived_cost: 100 })
+    const one = row({ expected_rate: 0.25, site_actual_cost: 12, site_waived_cost: 4 })
+    const two = row({ expected_rate: 1, site_actual_cost: 5, site_waived_cost: 3 })
+    const [account] = buildAccountViews([one, two, today])
+    expect(account).toMatchObject({ siteActual: 17, siteWaived: 7, siteVarianceEstimate: 12 })
+    expect(toDayView(row()).siteActual).toBeNull()
+    expect(buildAccountViews([one, row()])[0].siteVarianceEstimate).toBeNull()
+    expect(toDayView(row({ site_actual_cost: 0, site_waived_cost: 0 })).siteActual).toBe(0)
+  })
   it('does not substitute the observed rate for an unknown expected rate', () => {
     const day = toDayView(row())
     expect(day.verdict).toBe('mismatch')

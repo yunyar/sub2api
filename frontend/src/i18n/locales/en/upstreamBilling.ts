@@ -6,6 +6,12 @@ export default {
     views: { accounts: 'Daily accounts', anomalies: 'Request anomalies' },
     loadFailed: 'Could not load data. Refresh to try again.',
     title: 'Upstream Billing Audit',
+    site: {
+      variance: 'Estimated variance at site rates', varianceBasis: 'Daily variance is estimated by applying the upstream charge variance percentage to site charges before waivers. The percentage compares upstream charges with local standard cost at the agreed upstream rate.',
+      gross: 'Site charge before waivers', waived: 'Site amount waived', charged: 'Site billed amount',
+      input: 'Input tokens', output: 'Output tokens', cacheRead: 'Cache read', cacheWrite: 'Cache write',
+      detail: 'Error detail', upstreamVariance: 'Upstream charge variance (%)', refresh: 'Re-check to retrieve site amounts'
+    },
     description: 'Check what each upstream actually charged us and whether it should have. Failed requests are already free for users; if the upstream still billed them, export the details to claim a refund.',
     range: {
       d7: 'Last 7 days',

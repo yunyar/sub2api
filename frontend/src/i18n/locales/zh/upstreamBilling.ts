@@ -4,6 +4,12 @@ export default {
   },
   adminUpstreamBilling: {
     title: '上游扣费核对',
+    site: {
+      variance: '上游差额（本站折算）', varianceBasis: '折算差额按每日本站减免前应计金额乘以上游实扣偏差率估算。偏差率以本地标准成本乘约定上游倍率为基准。',
+      gross: '本站减免前应计', waived: '本站已减免', charged: '本站实际计费',
+      input: '输入 Token', output: '输出 Token', cacheRead: '缓存读取', cacheWrite: '缓存写入',
+      detail: '异常详情', upstreamVariance: '上游实扣偏差率', refresh: '请重新核对以补全本站金额'
+    },
     views: { accounts: '账号日账', anomalies: '异常请求' },
     loadFailed: '加载失败，请刷新后重试。',
     description: '核对上游供应商实际扣了我们多少钱、该不该扣；用户请求失败时我们已自动免扣，上游若照收可凭明细申诉。',

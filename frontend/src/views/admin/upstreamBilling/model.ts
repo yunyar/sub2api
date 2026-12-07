@@ -12,6 +12,9 @@ export interface DayView {
   localRequests: number
   waivedRequests: number
   message: string
+  siteActual: number | null
+  siteWaived: number | null
+  siteVarianceEstimate: number | null
 }
 
 export interface AccountView {
@@ -28,6 +31,9 @@ export interface AccountView {
   waivedRequests: number
   checkedAt: string | null
   days: DayView[]
+  siteActual: number | null
+  siteWaived: number | null
+  siteVarianceEstimate: number | null
 }
 
 const STATUS_VERDICT: Record<string, Verdict> = {
@@ -49,8 +55,17 @@ export function toDayView(r: UpstreamBillingReconciliation): DayView {
   const shouldPay = verdict !== 'noLocal' && verdict !== 'noData' && r.expected_rate != null && r.expected_rate > 0
     ? r.local_cost * r.expected_rate
     : null
+  const siteGross = siteSum([r.site_actual_cost, r.site_waived_cost])
+  // Daily upstream statements have no customer/group attribution. Reweight each
+  // day's relative variance by that same day's site charges before waivers.
+  const siteVarianceEstimate = shouldPay != null && shouldPay > 0 && siteGross != null
+    ? (r.upstream_actual_cost - shouldPay) / shouldPay * siteGross
+    : null
   return {
     date: r.usage_date,
+    siteActual: r.site_actual_cost ?? null,
+    siteWaived: r.site_waived_cost ?? null,
+    siteVarianceEstimate,
     verdict,
     charged: r.upstream_actual_cost,
     shouldPay,
@@ -94,6 +109,9 @@ export function buildAccountViews(rows: UpstreamBillingReconciliation[]): Accoun
     const expected = sorted.find((r) => r.expected_rate != null)?.expected_rate ?? null
     views.push({
       accountId,
+      siteActual: siteSum(done.map(d => d.siteActual)),
+      siteWaived: siteSum(done.map(d => d.siteWaived)),
+      siteVarianceEstimate: siteSum(done.map(d => d.siteVarianceEstimate)),
       name: sorted[0]?.account_name || `#${accountId}`,
       verdict: worstVerdict((done.length ? done : days).map((d) => d.verdict)),
       balance: balanceRow?.upstream_balance ?? null,
@@ -114,6 +132,12 @@ export function buildAccountViews(rows: UpstreamBillingReconciliation[]): Accoun
 
 export function needsAttention(v: Verdict): boolean {
   return v === 'mismatch' || v === 'rate' || v === 'noLocal'
+}
+
+export function siteSum(amounts: (number | null | undefined)[]): number | null {
+  return amounts.length && amounts.every((n): n is number => n != null)
+    ? amounts.reduce((sum, n) => sum + n, 0)
+    : null
 }
 
 export function formatMoney(v: number | null | undefined, digits = 2): string {

@@ -100,7 +100,6 @@
               <h3 class="break-words text-base font-semibold text-gray-900 dark:text-white">{{ a.name }}</h3>
               <p class="mt-0.5 text-xs text-gray-400 dark:text-dark-500">
                 #{{ a.accountId }}
-                <template v-if="a.balance != null"> · {{ t('adminUpstreamBilling.accounts.balance') }} {{ formatMoney(a.balance) }}</template>
               </p>
             </div>
             <span class="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium" :class="verdictStyle(a.verdict).pill">
@@ -111,20 +110,24 @@
 
           <div class="mt-4 grid grid-cols-3 gap-2 border-y border-gray-100 py-3 dark:border-dark-700">
             <div class="min-w-0">
-              <p class="text-xs text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.charged') }}</p>
-              <p class="mt-1 break-words font-semibold tabular-nums text-gray-900 dark:text-white">{{ formatMoney(a.charged) }}</p>
+              <p class="text-xs text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.site.gross') }}</p>
+              <p class="mt-1 break-words font-semibold tabular-nums text-gray-900 dark:text-white">{{ formatMoney(siteSum([a.siteActual, a.siteWaived])) }}</p>
             </div>
             <div class="min-w-0">
-              <p class="text-xs text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.shouldPay') }}</p>
-              <p class="mt-1 break-words font-semibold tabular-nums text-gray-900 dark:text-white">{{ formatMoney(a.shouldPay) }}</p>
+              <p class="text-xs text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.site.waived') }}</p>
+              <p class="mt-1 break-words font-semibold tabular-nums text-gray-900 dark:text-white">{{ formatMoney(a.siteWaived) }}</p>
             </div>
             <div class="min-w-0">
-              <p class="text-xs text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.diff') }}</p>
-              <p class="mt-1 break-words font-semibold tabular-nums text-gray-900 dark:text-white">{{ signedMoney(a.shouldPay == null || a.charged == null ? null : a.charged - a.shouldPay) }}</p>
+              <p class="text-xs text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.site.charged') }}</p>
+              <p class="mt-1 break-words font-semibold tabular-nums text-gray-900 dark:text-white">{{ formatMoney(a.siteActual) }}</p>
             </div>
           </div>
 
           <dl class="mt-3 space-y-2 text-sm">
+            <div class="flex flex-wrap items-center justify-between gap-x-3">
+              <dt class="text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.site.variance') }}</dt>
+              <dd class="tabular-nums">{{ formatMoney(a.siteVarianceEstimate) }}</dd>
+            </div>
             <div class="flex flex-wrap items-center justify-between gap-x-3">
               <dt class="text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.requests') }}</dt>
               <dd class="tabular-nums text-gray-800 dark:text-dark-200">
@@ -159,28 +162,33 @@
           </div>
 
           <div v-if="expanded.has(a.accountId)" class="mt-3 overflow-x-auto">
+            <p class="mb-2 text-xs text-gray-500">{{ t('adminUpstreamBilling.site.varianceBasis') }}</p>
             <table class="w-full text-sm">
               <thead class="bg-gray-50 text-xs text-gray-500 dark:bg-dark-900/40 dark:text-dark-400">
                 <tr>
                   <th class="px-3 py-2 text-left font-medium">{{ t('adminUpstreamBilling.accounts.date') }}</th>
-                  <th class="px-3 py-2 text-right font-medium">{{ t('adminUpstreamBilling.accounts.charged') }}</th>
-                  <th class="px-3 py-2 text-right font-medium">{{ t('adminUpstreamBilling.accounts.shouldPay') }}</th>
-                  <th class="px-3 py-2 text-right font-medium">{{ t('adminUpstreamBilling.accounts.diff') }}</th>
+                  <th class="px-3 py-2 text-right font-medium">{{ t('adminUpstreamBilling.site.gross') }}</th>
+                  <th class="px-3 py-2 text-right font-medium">{{ t('adminUpstreamBilling.site.waived') }}</th>
+                  <th class="px-3 py-2 text-right font-medium">{{ t('adminUpstreamBilling.site.charged') }}</th>
+                  <th class="px-3 py-2 text-right font-medium">{{ t('adminUpstreamBilling.site.upstreamVariance') }}</th>
+                  <th class="px-3 py-2 text-right font-medium">{{ t('adminUpstreamBilling.site.variance') }}</th>
                   <th class="px-3 py-2 text-left font-medium">{{ t('adminUpstreamBilling.accounts.conclusion') }}</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
                 <tr v-for="d in a.days" :key="d.date" class="align-top">
                   <td class="whitespace-nowrap px-3 py-2 tabular-nums text-gray-700 dark:text-dark-300">{{ d.date.slice(5) }}</td>
-                  <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums">{{ formatMoney(d.charged) }}</td>
-                  <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums">{{ formatMoney(d.shouldPay) }}</td>
-                  <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums">{{ signedMoney(d.diff) }}</td>
+                  <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums">{{ formatMoney(siteSum([d.siteActual, d.siteWaived])) }}</td>
+                  <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums">{{ formatMoney(d.siteWaived) }}</td>
+                  <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums">{{ formatMoney(d.siteActual) }}</td>
+                  <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums">{{ d.shouldPay && d.diff != null ? `${(100 * d.diff / d.shouldPay).toFixed(2)}%` : '—' }}</td>
+                  <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums">{{ formatMoney(d.siteVarianceEstimate) }}</td>
                   <td class="px-3 py-2">
                     <span class="inline-flex items-center gap-1.5 text-xs font-medium" :class="verdictStyle(d.verdict).text">
                       <span class="h-1.5 w-1.5 rounded-full" :class="verdictStyle(d.verdict).dot"></span>
                       {{ t(`adminUpstreamBilling.verdict.${d.verdict}`) }}
                     </span>
-                    <p v-if="d.verdict !== 'ok' && d.message" class="mt-0.5 text-xs leading-snug text-gray-500 dark:text-dark-400">{{ d.message }}</p>
+                    <p v-if="d.siteActual == null" class="text-xs text-gray-500">{{ t('adminUpstreamBilling.site.refresh') }}</p>
                   </td>
                 </tr>
               </tbody>
@@ -192,7 +200,7 @@
 
     <section v-else class="min-w-0 space-y-4">
 
-      <div class="card overflow-hidden">
+      <div class="card">
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-5 py-3 dark:border-dark-700">
           <div class="flex flex-wrap gap-1.5">
             <button
@@ -224,6 +232,18 @@
             </form>
           </div>
           <div class="flex max-w-full flex-wrap items-center gap-2">
+            <div ref="columnMenu" class="relative" @keydown.esc="columnMenuOpen = false">
+              <button type="button" class="btn btn-secondary btn-sm h-9" :aria-expanded="columnMenuOpen" @click="columnMenuOpen = !columnMenuOpen">
+                <Icon name="cog" size="sm" class="mr-1" />{{ t('admin.users.columnSettings') }}
+              </button>
+              <div v-if="columnMenuOpen" class="absolute left-0 top-full z-50 mt-1 max-h-80 w-52 overflow-y-auto rounded-lg border border-gray-200 bg-white p-1 shadow-lg dark:border-dark-600 dark:bg-dark-800">
+                <label v-for="key in allAnomalyColumns" :key="key" class="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm">
+                  <input type="checkbox" :checked="columns.includes(key)" :disabled="columns.length === 1 && columns[0] === key" @change="toggleColumn(key)" />
+                  {{ t(anomalyColumns[key]) }}
+                </label>
+                <button type="button" class="btn btn-ghost btn-sm w-full" @click="columnPreference = [...defaultColumns]">{{ t('common.reset') }}</button>
+              </div>
+            </div>
             <button type="button" class="btn btn-secondary btn-sm h-9" :disabled="anomaliesLoading || anomalies.length === 0" @click="openShare">
               <Icon name="eye" size="xs" class="mr-1" />
               {{ t('adminUpstreamBilling.share.title') }}
@@ -261,67 +281,24 @@
             <thead class="text-xs text-gray-500 dark:text-dark-400">
               <tr class="border-b border-gray-100 dark:border-dark-700">
                 <th class="w-10 px-5 py-2.5"><input type="checkbox" class="rounded" :aria-label="t('adminUpstreamBilling.anomalies.selectAll')" :checked="allSelected" @change="toggleAll" /></th>
-                <th class="px-3 py-2.5 text-left font-medium">{{ t('adminUpstreamBilling.anomalies.status') }}</th>
-                <th class="px-3 py-2.5 text-left font-medium">{{ t('adminUpstreamBilling.anomalies.time') }}</th>
-                <th class="px-3 py-2.5 text-left font-medium">{{ t('adminUpstreamBilling.anomalies.account') }}</th>
-                <th class="px-3 py-2.5 text-left font-medium">{{ t('adminUpstreamBilling.anomalies.userId') }}</th>
-                <th class="px-3 py-2.5 text-left font-medium">{{ t('adminUpstreamBilling.anomalies.what') }}</th>
-                <th class="px-3 py-2.5 text-left font-medium">{{ t('adminUpstreamBilling.anomalies.usage') }}</th>
-                <th class="px-3 py-2.5 text-right font-medium">{{ t('adminUpstreamBilling.anomalies.upstreamCost') }}</th>
-                <th class="px-3 py-2.5 text-right font-medium">{{ t('adminUpstreamBilling.anomalies.waived') }}</th>
+                <th v-for="key in columns" :key="key" scope="col" class="whitespace-nowrap px-3 py-2.5 font-medium" :class="moneyColumns.includes(key) ? 'text-right' : 'text-left'">{{ t(anomalyColumns[key]) }}</th>
+                <th scope="col" class="px-3 py-2.5 text-right">{{ t('common.actions') }}</th>
               </tr>
             </thead>
             <tbody>
               <template v-for="a in anomalies" :key="a.id">
                 <tr
-                  class="cursor-pointer border-b border-gray-50 transition hover:bg-gray-50/70 dark:border-dark-800 dark:hover:bg-dark-800/60"
+                  class="border-b border-gray-50 transition hover:bg-gray-50/70 dark:border-dark-800 dark:hover:bg-dark-800/60"
                   :class="selected.includes(a.id) && 'bg-primary-50/50 dark:bg-primary-500/5'"
-                  @click="toggleRow(a.id)"
                 >
                   <td class="px-5 py-3" @click.stop><input v-model="selected" type="checkbox" class="rounded" :aria-label="t('adminUpstreamBilling.anomalies.selectRow', { id: a.id })" :value="a.id" /></td>
-                  <td class="whitespace-nowrap px-3 py-3">
-                    <div class="flex items-center gap-2">
-                      <span class="inline-flex rounded-full px-2 py-0.5 text-xs font-medium" :class="statusChip(a.status)">{{ t(`adminUpstreamBilling.filter.${a.status}`) }}</span>
-                      <button type="button" class="btn btn-secondary btn-sm" @click.stop="openHandling(a)">{{ t('adminUpstreamBilling.handling.title') }}</button>
-                    </div>
+                  <td v-for="key in columns" :key="key" class="px-3 py-2.5 text-sm" :class="moneyColumns.includes(key) ? 'whitespace-nowrap text-right tabular-nums' : 'min-w-max break-words'">
+                    <span v-if="key === 'status'" class="inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium" :class="statusChip(a.status)">{{ cell(a, key) }}</span>
+                    <span v-else>{{ cell(a, key) }}</span>
                   </td>
-                  <td class="whitespace-nowrap px-3 py-3 tabular-nums text-gray-600 dark:text-dark-300">
-                    {{ shortTime(a.created_at) }}
-                  </td>
-                  <td class="px-3 py-3 text-xs text-gray-600 dark:text-dark-400">{{ a.account_name || `#${a.account_id}` }}</td>
-                  <td class="px-3 py-3 text-xs tabular-nums text-gray-600 dark:text-dark-400">{{ a.user_id || '—' }}</td>
-                  <td class="px-3 py-3">
-                    <div class="flex items-start gap-2">
-                      <span class="mt-1.5 h-2 w-2 shrink-0 rounded-full" :class="kindDot(a.kind)"></span>
-                      <div>
-                        <button type="button" class="text-left text-gray-800 hover:underline dark:text-dark-200" :aria-expanded="openRows.has(a.id)" @click.stop="toggleRow(a.id)">{{ kindLabel(a.kind) }}</button>
-                        <div class="text-xs text-gray-400 dark:text-dark-500">{{ a.model || '—' }}</div>
-                      </div>
-                    </div>
-                  </td>
-                  <td class="whitespace-nowrap px-3 py-3 text-xs text-gray-500 dark:text-dark-400">{{ usageSummary(a) }}</td>
-                  <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums text-gray-800 dark:text-dark-200">{{ a.estimated_upstream_cost == null ? '—' : formatMoney(a.estimated_upstream_cost, 4) }}</td>
-                  <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums" :class="a.waived_downstream_cost > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-400'">{{ a.waived_downstream_cost > 0 ? formatMoney(a.waived_downstream_cost, 4) : '—' }}</td>
-                </tr>
-                <tr v-if="openRows.has(a.id)" class="bg-gray-50/60 dark:bg-dark-900/30">
-                  <td></td>
-                  <td colspan="8" class="px-3 pb-4 pt-1">
-                    <div class="grid gap-3 text-xs sm:grid-cols-2">
-                      <div>
-                        <p class="text-gray-400 dark:text-dark-500">{{ t('adminUpstreamBilling.anomalies.requestId') }}</p>
-                        <p class="mt-0.5 break-all font-mono text-gray-700 dark:text-dark-300">{{ a.request_id || '—' }}</p>
-                      </div>
-                      <div>
-                        <p class="text-gray-400 dark:text-dark-500">{{ t('adminUpstreamBilling.anomalies.upstreamRequestId') }}</p>
-                        <p class="mt-0.5 break-all font-mono text-gray-700 dark:text-dark-300">{{ a.upstream_request_id || '—' }}</p>
-                      </div>
-                      <p v-if="a.detail" class="break-words text-gray-500 sm:col-span-2 dark:text-dark-400">{{ a.detail }}</p>
-                      <p v-if="a.note" class="break-words text-gray-700 sm:col-span-2 dark:text-dark-300">{{ t('adminUpstreamBilling.handling.note') }} · {{ a.note }}</p>
-                    </div>
-                    <button type="button" class="mt-2 inline-flex items-center gap-1 text-xs font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400" @click.stop="copyIds(a)">
-                      <Icon name="copy" size="xs" />
-                      {{ copiedId === a.id ? t('adminUpstreamBilling.anomalies.copied') : t('adminUpstreamBilling.anomalies.copy') }}
-                    </button>
+                  <td class="whitespace-nowrap px-3 py-2.5 text-right">
+                    <button type="button" class="btn btn-secondary btn-sm" @click="openHandling(a)">{{ t('adminUpstreamBilling.handling.title') }}</button>
+                    <button v-if="a.request_id || a.upstream_request_id" type="button" class="btn btn-ghost btn-sm" :title="t('adminUpstreamBilling.anomalies.copy')" :aria-label="t('adminUpstreamBilling.anomalies.copy')" @click="copyIds(a)"><Icon :name="copiedId === a.id ? 'check' : 'copy'" size="xs" /></button>
                   </td>
                 </tr>
               </template>
@@ -426,6 +403,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { onClickOutside, useStorage } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -438,12 +416,24 @@ import type {
   UpstreamBillingAnomalySummary,
   UpstreamBillingReconciliation
 } from '@/api/admin/upstreamBilling'
-import { buildAccountViews, formatCount, formatMoney, needsAttention, type AccountView, type Verdict } from './model'
+import { buildAccountViews, formatMoney, needsAttention, siteSum, type AccountView, type Verdict } from './model'
+import { allAnomalyColumns, anomalyColumns, anomalyValue, defaultColumns, moneyColumns, visibleAnomalyColumns, type AnomalyColumn } from './anomalyColumns'
 
 type StatusFilter = 'open' | 'disputed' | 'resolved' | 'ignored' | 'all'
 
 const { t, locale } = useI18n()
 const appStore = useAppStore()
+const columnPreference = useStorage<AnomalyColumn[]>('admin-upstream-anomaly-columns-v1', [...defaultColumns])
+const columns = computed(() => visibleAnomalyColumns(columnPreference.value))
+const columnMenu = ref<HTMLElement | null>(null)
+const columnMenuOpen = ref(false)
+onClickOutside(columnMenu, () => { columnMenuOpen.value = false })
+
+function toggleColumn(key: AnomalyColumn) {
+  const shown = columns.value
+  if (shown.includes(key) && shown.length === 1) return
+  columnPreference.value = shown.includes(key) ? shown.filter(k => k !== key) : [...shown, key]
+}
 
 const ranges = [
   { days: 7, label: 'adminUpstreamBilling.range.d7' },
@@ -492,7 +482,6 @@ const visibleShareFields = computed(() => shareFields.filter((field) => shareCol
 const shareRows = ref<Record<ShareField, string>[]>([])
 const selected = ref<number[]>([])
 const expanded = reactive(new Set<number>())
-const openRows = reactive(new Set<number>())
 const copiedId = ref<number | null>(null)
 const page = ref(1)
 const pages = ref(1)
@@ -515,15 +504,15 @@ function accountName(id: number) {
 }
 
 const stats = computed(() => {
-  const charged = accounts.value.reduce((s, a) => s + (a.charged ?? 0), 0)
+  const charged = siteSum(accounts.value.filter(a => a.days.some(d => d.verdict !== 'partial')).map(a => a.siteActual))
   const ready = !loading.value && !overviewFailed.value
   const waivedCost = summary.value.reduce((s, x) => s + x.waived_downstream_cost, 0)
   const attention = accounts.value.filter((a) => needsAttention(a.verdict)).length
   return [
     {
       key: 'charged',
-      label: t('adminUpstreamBilling.accounts.charged'),
-      value: formatMoney(ready && accounts.value.some((a) => a.charged != null) ? charged : null),
+      label: t('adminUpstreamBilling.site.charged'),
+      value: formatMoney(ready ? charged : null),
       hint: t('adminUpstreamBilling.stats.closedDays'),
       valueClass: 'text-gray-900 dark:text-white'
     },
@@ -564,12 +553,6 @@ function verdictStyle(v: Verdict) {
   return VERDICT_STYLES[v]
 }
 
-function signedMoney(v: number | null) {
-  if (v == null) return formatMoney(null)
-  if (Math.abs(v) < 0.005) return formatMoney(0)
-  return (v > 0 ? '+' : '') + formatMoney(v)
-}
-
 function rateMismatch(a: AccountView) {
   return a.observedRate != null && a.expectedRate != null && a.observedRate - a.expectedRate > 0.02
 }
@@ -595,21 +578,19 @@ const KIND_DOTS: Record<string, string> = {
 }
 const anomalyKinds = Object.keys(KIND_DOTS)
 
-function kindDot(kind: string) {
-  return KIND_DOTS[kind] ?? 'bg-gray-300'
-}
-
 function kindLabel(kind: string) {
   return kind in KIND_DOTS ? t(`adminUpstreamBilling.kind.${kind}`) : kind
 }
 
-function usageSummary(a: UpstreamBillingAnomaly) {
-  const parts: string[] = []
-  const loc = String(locale.value)
-  if (a.cache_creation_tokens > 0) parts.push(t('adminUpstreamBilling.usage.cacheWrite', { n: formatCount(a.cache_creation_tokens, loc) }))
-  if (a.output_tokens > 0) parts.push(t('adminUpstreamBilling.usage.output', { n: formatCount(a.output_tokens, loc) }))
-  if (a.input_tokens > 0) parts.push(t('adminUpstreamBilling.usage.input', { n: formatCount(a.input_tokens, loc) }))
-  return parts.length ? parts.join(' · ') : t('adminUpstreamBilling.usage.none')
+function cell(a: UpstreamBillingAnomaly, key: AnomalyColumn, forCsv = false) {
+  const value = anomalyValue(a, key)
+  if (value == null || value === '') return forCsv ? '' : '—'
+  if (key === 'status') return t(`adminUpstreamBilling.filter.${a.status}`)
+  if (key === 'reason') return kindLabel(a.kind)
+  if (forCsv) return value
+  if (key === 'time') return shortTime(a.created_at)
+  if (typeof value === 'number') return moneyColumns.includes(key) ? formatMoney(value, 8) : value.toLocaleString(locale.value)
+  return value
 }
 
 function statusChip(status: string) {
@@ -629,11 +610,6 @@ const allSelected = computed(() => anomalies.value.length > 0 && anomalies.value
 
 function toggleAll() {
   selected.value = allSelected.value ? [] : anomalies.value.map((a) => a.id)
-}
-
-function toggleRow(id: number) {
-  if (openRows.has(id)) openRows.delete(id)
-  else openRows.add(id)
 }
 
 function toggleExpanded(id: number) {
@@ -735,7 +711,6 @@ function setRange(days: number) {
   rangeDays.value = days
   reconciliations.value = []
   expanded.clear()
-  openRows.clear()
   void loadAll()
 }
 
@@ -854,15 +829,15 @@ function openShare() {
     time: shortTime(a.created_at),
     model: a.model || '—',
     reason: t(`adminUpstreamBilling.share.reasons.${anomalyKinds.includes(a.kind) ? a.kind : 'other'}`),
-    waived: a.waived_downstream_cost > 0 ? formatMoney(a.waived_downstream_cost, 4) : '—'
+    waived: String(cell(a, 'waived'))
   }))
   shareOpen.value = true
 }
 
 function exportCsv() {
   const rows = selected.value.length ? anomalies.value.filter((a) => selected.value.includes(a.id)) : anomalies.value
-  const header = ['time', 'account', 'request_id', 'upstream_request_id', 'model', 'what_happened', 'input_tokens', 'output_tokens', 'cache_write_tokens', 'cache_read_tokens', 'estimated_upstream_cost_usd', 'status']
-  const lines = rows.map((a) => [a.created_at, a.account_name || a.account_id, a.request_id, a.upstream_request_id, a.model, kindLabel(a.kind), a.input_tokens, a.output_tokens, a.cache_creation_tokens, a.cache_read_tokens, a.estimated_upstream_cost ?? '', t(`adminUpstreamBilling.filter.${a.status}`)])
+  const header = columns.value.map(key => t(anomalyColumns[key]))
+  const lines = rows.map(a => columns.value.map(key => cell(a, key, true)))
   const csv = '﻿' + [header, ...lines].map((r) => r.map(csvCell).join(',')).join('\n')
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
   const link = document.createElement('a')

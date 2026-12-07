@@ -94,8 +94,12 @@ func (r *upstreamBillingAuditRepository) ListAnomalies(ctx context.Context, f se
 	rows, err := r.db.QueryContext(ctx, fmt.Sprintf(`
 		SELECT id, created_at, account_id, user_id, api_key_id, group_id, COALESCE(request_id,''), COALESCE(upstream_request_id,''),
 			COALESCE(model,''), kind, COALESCE(detail,''), input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
-			estimated_upstream_cost, waived_downstream_cost, status, COALESCE(note,''), resolved_at
-		FROM upstream_billing_anomalies WHERE %s
+			estimated_upstream_cost, waived_downstream_cost, status, COALESCE(note,''), resolved_at,
+			CASE WHEN a.kind <> 'upstream_error_event' THEN (
+				SELECT u.actual_cost FROM usage_logs u
+				WHERE u.request_id = a.request_id AND u.api_key_id = a.api_key_id AND u.account_id = a.account_id
+			) END
+		FROM upstream_billing_anomalies a WHERE %s
 		ORDER BY created_at DESC, id DESC LIMIT $%d OFFSET $%d`, where, len(args)+1, len(args)+2), limitArgs...)
 	if err != nil {
 		return nil, 0, err
@@ -109,7 +113,7 @@ func (r *upstreamBillingAuditRepository) ListAnomalies(ctx context.Context, f se
 		var resolved sql.NullTime
 		if err := rows.Scan(&a.ID, &a.CreatedAt, &a.AccountID, &userID, &keyID, &groupID, &a.RequestID, &a.UpstreamRequestID,
 			&a.Model, &a.Kind, &a.Detail, &a.InputTokens, &a.OutputTokens, &a.CacheCreationTokens, &a.CacheReadTokens,
-			&est, &a.WaivedDownstreamCost, &a.Status, &a.Note, &resolved); err != nil {
+			&est, &a.WaivedDownstreamCost, &a.Status, &a.Note, &resolved, &a.SiteActualCost); err != nil {
 			return nil, 0, err
 		}
 		if userID.Valid {
@@ -177,7 +181,7 @@ func (r *upstreamBillingAuditRepository) LocalDailyUsage(ctx context.Context, ac
 	rows, err := r.db.QueryContext(ctx, `
 		WITH u AS (
 			SELECT to_char(created_at AT TIME ZONE $4::text, 'YYYY-MM-DD') AS d,
-				COUNT(*) AS req, COALESCE(SUM(total_cost),0) AS cost,
+				COUNT(*) AS req, COALESCE(SUM(total_cost),0) AS cost, SUM(actual_cost) AS site_actual,
 				COUNT(*) FILTER (WHERE stream_billing_waive_reason IS NOT NULL AND actual_cost > 0) AS charged_waived
 			FROM usage_logs
 			WHERE account_id = $1 AND created_at >= $2 AND created_at < $3
@@ -186,12 +190,13 @@ func (r *upstreamBillingAuditRepository) LocalDailyUsage(ctx context.Context, ac
 			SELECT to_char(created_at AT TIME ZONE $4::text, 'YYYY-MM-DD') AS d,
 				COUNT(*) FILTER (WHERE kind <> $5::varchar) AS waived_req,
 				COALESCE(SUM(estimated_upstream_cost) FILTER (WHERE kind <> $5::varchar),0) AS waived_cost,
-				COUNT(*) AS anomaly_req
+				COUNT(*) AS anomaly_req, SUM(waived_downstream_cost) AS site_waived
 			FROM upstream_billing_anomalies
 			WHERE account_id = $1 AND created_at >= $2 AND created_at < $3
 			GROUP BY 1
 		)
-		SELECT COALESCE(u.d, a.d), COALESCE(u.req,0), COALESCE(u.cost,0), COALESCE(a.waived_req,0), COALESCE(a.waived_cost,0), COALESCE(a.anomaly_req,0), COALESCE(u.charged_waived,0)
+		SELECT COALESCE(u.d, a.d), COALESCE(u.req,0), COALESCE(u.cost,0), COALESCE(a.waived_req,0), COALESCE(a.waived_cost,0), COALESCE(a.anomaly_req,0), COALESCE(u.charged_waived,0),
+			COALESCE(u.site_actual,0), COALESCE(a.site_waived,0)
 		FROM u FULL OUTER JOIN a ON a.d = u.d`, accountID, start, end, tz, service.UpstreamAnomalyStreamErrorEvent)
 	if err != nil {
 		return nil, err
@@ -200,7 +205,7 @@ func (r *upstreamBillingAuditRepository) LocalDailyUsage(ctx context.Context, ac
 	out := []service.UpstreamLocalDailyUsage{}
 	for rows.Next() {
 		var l service.UpstreamLocalDailyUsage
-		if err := rows.Scan(&l.UsageDate, &l.Requests, &l.Cost, &l.WaivedRequests, &l.WaivedCost, &l.AnomalyRequests, &l.ChargedWaivedRequests); err != nil {
+		if err := rows.Scan(&l.UsageDate, &l.Requests, &l.Cost, &l.WaivedRequests, &l.WaivedCost, &l.AnomalyRequests, &l.ChargedWaivedRequests, &l.SiteActualCost, &l.SiteWaivedCost); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
@@ -223,8 +228,8 @@ func (r *upstreamBillingAuditRepository) UpsertReconciliation(ctx context.Contex
 		INSERT INTO upstream_billing_reconciliations (
 			account_id, usage_date, upstream_requests, upstream_cost, upstream_actual_cost, upstream_balance,
 			local_requests, local_cost, local_waived_requests, local_waived_cost, anomaly_requests,
-			expected_rate, observed_rate, status, message, checked_at
-		) VALUES ($1,$2::date,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+			expected_rate, observed_rate, status, message, checked_at, site_actual_cost, site_waived_cost
+		) VALUES ($1,$2::date,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
 		ON CONFLICT (account_id, usage_date) DO UPDATE SET
 			upstream_requests = EXCLUDED.upstream_requests,
 			upstream_cost = EXCLUDED.upstream_cost,
@@ -239,10 +244,12 @@ func (r *upstreamBillingAuditRepository) UpsertReconciliation(ctx context.Contex
 			observed_rate = EXCLUDED.observed_rate,
 			status = EXCLUDED.status,
 			message = EXCLUDED.message,
-			checked_at = EXCLUDED.checked_at`,
+			checked_at = EXCLUDED.checked_at,
+			site_actual_cost = EXCLUDED.site_actual_cost,
+			site_waived_cost = EXCLUDED.site_waived_cost`,
 		x.AccountID, x.UsageDate, x.UpstreamRequests, x.UpstreamCost, x.UpstreamActualCost, bal,
 		x.LocalRequests, x.LocalCost, x.LocalWaivedRequests, x.LocalWaivedCost, x.AnomalyRequests,
-		exp, obs, x.Status, x.Message, x.CheckedAt)
+		exp, obs, x.Status, x.Message, x.CheckedAt, x.SiteActualCost, x.SiteWaivedCost)
 	return err
 }
 
@@ -268,7 +275,7 @@ func (r *upstreamBillingAuditRepository) ListReconciliations(ctx context.Context
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT account_id, to_char(usage_date,'YYYY-MM-DD'), upstream_requests, upstream_cost, upstream_actual_cost, upstream_balance,
 			local_requests, local_cost, local_waived_requests, local_waived_cost, anomaly_requests,
-			expected_rate, observed_rate, status, COALESCE(message,''), checked_at
+			expected_rate, observed_rate, status, COALESCE(message,''), checked_at, site_actual_cost, site_waived_cost
 		FROM upstream_billing_reconciliations WHERE `+strings.Join(conds, " AND ")+`
 		ORDER BY usage_date DESC, account_id ASC LIMIT 2000`, args...)
 	if err != nil {
@@ -281,7 +288,7 @@ func (r *upstreamBillingAuditRepository) ListReconciliations(ctx context.Context
 		var bal, exp, obs sql.NullFloat64
 		if err := rows.Scan(&x.AccountID, &x.UsageDate, &x.UpstreamRequests, &x.UpstreamCost, &x.UpstreamActualCost, &bal,
 			&x.LocalRequests, &x.LocalCost, &x.LocalWaivedRequests, &x.LocalWaivedCost, &x.AnomalyRequests,
-			&exp, &obs, &x.Status, &x.Message, &x.CheckedAt); err != nil {
+			&exp, &obs, &x.Status, &x.Message, &x.CheckedAt, &x.SiteActualCost, &x.SiteWaivedCost); err != nil {
 			return nil, err
 		}
 		if bal.Valid {

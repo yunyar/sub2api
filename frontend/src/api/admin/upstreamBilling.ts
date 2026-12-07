@@ -19,6 +19,7 @@ export interface UpstreamBillingAnomaly {
   cache_creation_tokens: number
   cache_read_tokens: number
   estimated_upstream_cost?: number
+  site_actual_cost?: number
   waived_downstream_cost: number
   status: string
   note: string
@@ -45,6 +46,8 @@ export interface UpstreamBillingReconciliation {
   local_cost: number
   local_waived_requests: number
   local_waived_cost: number
+  site_actual_cost?: number
+  site_waived_cost?: number
   anomaly_requests: number
   expected_rate?: number
   observed_rate?: number

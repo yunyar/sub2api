@@ -1,6 +1,8 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import UpstreamBillingPanel from './UpstreamBillingPanel.vue'
+import { anomalyValue, visibleAnomalyColumns, defaultColumns } from './anomalyColumns'
+import type { UpstreamBillingAnomaly } from '@/api/admin/upstreamBilling'
 
 const api = vi.hoisted(() => ({
   listAnomalies: vi.fn(),
@@ -54,6 +56,46 @@ async function mountPanel() {
 }
 
 describe('UpstreamBillingPanel', () => {
+  it('persists a chosen column and exports only the selected fields', async () => {
+    localStorage.clear()
+    const wrapper = await mountPanel()
+    const button = (text: string) => wrapper.findAll('button').find(b => b.text() === text)!
+    await button('admin.users.columnSettings').trigger('click')
+    const label = wrapper.findAll('label').find(l => l.text() === 'adminUpstreamBilling.anomalies.requestId')!
+    await label.get('input').setValue(true)
+    expect(wrapper.get('tbody').text()).toContain('private-request-id')
+    expect(wrapper.get('tbody').text()).not.toContain('private-upstream-id')
+    expect(JSON.parse(localStorage.getItem('admin-upstream-anomaly-columns-v1')!)).toContain('requestId')
+    const create = vi.fn(() => 'blob:test')
+    vi.stubGlobal('URL', Object.assign(class {}, { createObjectURL: create, revokeObjectURL: vi.fn() }))
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    try {
+      await button('adminUpstreamBilling.anomalies.exportCsv').trigger('click')
+      const blob = vi.mocked(create).mock.calls[0] as unknown as [Blob]
+      const csv = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result))
+        reader.onerror = reject
+        reader.readAsText(blob[0])
+      })
+      expect(csv).toContain('private-request-id')
+      expect(csv).not.toContain('private-upstream-id')
+      expect(csv).not.toContain('private-account-name')
+    } finally {
+      click.mockRestore()
+      vi.unstubAllGlobals()
+      localStorage.clear()
+    }
+  })
+
+  it('distinguishes full and partial waivers from unpriced attempts', () => {
+    const record = { ...first, kind: 'waived_unverified_usage', estimated_upstream_cost: 800, waived_downstream_cost: 3, site_actual_cost: 2 } as UpstreamBillingAnomaly
+    expect(anomalyValue(record, 'gross')).toBe(5)
+    expect(anomalyValue({ ...record, site_actual_cost: 0 }, 'gross')).toBe(3)
+    expect(anomalyValue({ ...record, site_actual_cost: undefined }, 'gross')).toBeNull()
+    expect(anomalyValue({ ...record, kind: 'upstream_error_event' }, 'waived')).toBeNull()
+    expect(visibleAnomalyColumns(['obsolete'])).toEqual(defaultColumns)
+  })
   it('previews only selected rows and allows hiding display fields without exposing upstream data', async () => {
     const wrapper = await mountPanel()
     await wrapper.get('tbody input[type=checkbox]').setValue(true)
