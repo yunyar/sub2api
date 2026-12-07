@@ -74,6 +74,13 @@ type UpstreamBillingAnomaly struct {
 	CacheReadTokens       int64      `json:"cache_read_tokens"`
 	EstimatedUpstreamCost *float64   `json:"estimated_upstream_cost,omitempty"`
 	SiteActualCost        *float64   `json:"site_actual_cost,omitempty"`
+	DeliveredOutputTokens *int64     `json:"delivered_output_tokens,omitempty"`
+	UsageLogID            *int64     `json:"usage_log_id,omitempty"`
+	RateMultiplier        *float64   `json:"rate_multiplier,omitempty"`
+	InputCost             *float64   `json:"input_cost,omitempty"`
+	CacheCreationCost     *float64   `json:"cache_creation_cost,omitempty"`
+	CacheReadCost         *float64   `json:"cache_read_cost,omitempty"`
+	OutputCost            *float64   `json:"output_cost,omitempty"`
 	WaivedDownstreamCost  float64    `json:"waived_downstream_cost"`
 	Status                string     `json:"status"`
 	Note                  string     `json:"note"`
@@ -86,6 +93,9 @@ type UpstreamBillingAnomalyFilter struct {
 	UserID    *int64
 	Kind      string
 	Status    string
+	RequestID string
+	BeforeID  *int64
+	ScanByID  bool
 	Start     *time.Time
 	End       *time.Time
 	Page      int

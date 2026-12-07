@@ -75,6 +75,12 @@ func anomalyWhere(f service.UpstreamBillingAnomalyFilter) (string, []any) {
 	if f.Status != "" {
 		add("status = $%d", f.Status)
 	}
+	if f.RequestID != "" {
+		add("(request_id = $%[1]d OR upstream_request_id = $%[1]d)", f.RequestID)
+	}
+	if f.BeforeID != nil {
+		add("id < $%d", *f.BeforeID)
+	}
 	if f.Start != nil {
 		add("created_at >= $%d", *f.Start)
 	}
@@ -91,16 +97,23 @@ func (r *upstreamBillingAuditRepository) ListAnomalies(ctx context.Context, f se
 		return nil, 0, err
 	}
 	limitArgs := append(append([]any{}, args...), f.PageSize, (f.Page-1)*f.PageSize)
+	order := "a.created_at DESC, a.id DESC"
+	if f.ScanByID {
+		order = "a.id DESC"
+	}
 	rows, err := r.db.QueryContext(ctx, fmt.Sprintf(`
-		SELECT id, created_at, account_id, user_id, api_key_id, group_id, COALESCE(request_id,''), COALESCE(upstream_request_id,''),
-			COALESCE(model,''), kind, COALESCE(detail,''), input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
-			estimated_upstream_cost, waived_downstream_cost, status, COALESCE(note,''), resolved_at,
-			CASE WHEN a.kind <> 'upstream_error_event' THEN (
-				SELECT u.actual_cost FROM usage_logs u
-				WHERE u.request_id = a.request_id AND u.api_key_id = a.api_key_id AND u.account_id = a.account_id
-			) END
-		FROM upstream_billing_anomalies a WHERE %s
-		ORDER BY created_at DESC, id DESC LIMIT $%d OFFSET $%d`, where, len(args)+1, len(args)+2), limitArgs...)
+		WITH page AS (
+			SELECT * FROM upstream_billing_anomalies a WHERE %s
+			ORDER BY %s LIMIT $%d OFFSET $%d
+		)
+		SELECT a.id, a.created_at, a.account_id, a.user_id, a.api_key_id, a.group_id, COALESCE(a.request_id,''), COALESCE(a.upstream_request_id,''),
+			COALESCE(a.model,''), a.kind, COALESCE(a.detail,''), a.input_tokens, a.output_tokens, a.cache_creation_tokens, a.cache_read_tokens,
+			a.estimated_upstream_cost, a.waived_downstream_cost, a.status, COALESCE(a.note,''), a.resolved_at,
+			u.actual_cost, u.delivered_output_tokens, u.id, u.rate_multiplier,
+			u.input_cost, u.cache_creation_cost, u.cache_read_cost, u.output_cost
+		FROM page a LEFT JOIN usage_logs u ON a.kind <> 'upstream_error_event'
+			AND u.request_id = a.request_id AND u.api_key_id = a.api_key_id AND u.account_id = a.account_id
+		ORDER BY %s`, where, order, len(args)+1, len(args)+2, order), limitArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -113,7 +126,8 @@ func (r *upstreamBillingAuditRepository) ListAnomalies(ctx context.Context, f se
 		var resolved sql.NullTime
 		if err := rows.Scan(&a.ID, &a.CreatedAt, &a.AccountID, &userID, &keyID, &groupID, &a.RequestID, &a.UpstreamRequestID,
 			&a.Model, &a.Kind, &a.Detail, &a.InputTokens, &a.OutputTokens, &a.CacheCreationTokens, &a.CacheReadTokens,
-			&est, &a.WaivedDownstreamCost, &a.Status, &a.Note, &resolved, &a.SiteActualCost); err != nil {
+			&est, &a.WaivedDownstreamCost, &a.Status, &a.Note, &resolved, &a.SiteActualCost, &a.DeliveredOutputTokens,
+			&a.UsageLogID, &a.RateMultiplier, &a.InputCost, &a.CacheCreationCost, &a.CacheReadCost, &a.OutputCost); err != nil {
 			return nil, 0, err
 		}
 		if userID.Valid {

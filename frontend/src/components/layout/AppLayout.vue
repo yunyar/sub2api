@@ -15,7 +15,7 @@
       <AppHeader />
 
       <!-- Main Content -->
-      <main class="p-4 md:p-6 lg:p-8">
+      <main class="app-content min-w-0 p-4 md:p-6 lg:p-8">
         <slot />
       </main>
     </div>
@@ -50,3 +50,7 @@ onMounted(() => {
 
 defineExpose({ replayTour })
 </script>
+
+<style scoped>
+.app-content { container: app-content / inline-size; }
+</style>

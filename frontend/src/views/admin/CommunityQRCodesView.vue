@@ -1,6 +1,6 @@
 <template>
   <AppLayout>
-    <div class="mx-auto w-full max-w-6xl space-y-6">
+    <div class="min-w-0 w-full space-y-6">
       <div class="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 class="text-2xl font-semibold text-gray-900 dark:text-white">
@@ -10,7 +10,7 @@
             {{ t('adminCommunityQRCodes.description') }}
           </p>
         </div>
-        <div class="flex gap-2">
+        <div class="flex flex-wrap gap-2">
           <button type="button" class="btn btn-secondary" @click="openCreate">
             <Icon name="plus" size="sm" class="mr-1.5" />
             {{ t('adminCommunityQRCodes.add') }}
@@ -42,7 +42,7 @@
         <div
           v-for="(item, index) in items"
           :key="item.id || index"
-          class="grid items-center gap-4 rounded border border-gray-200 bg-white p-4 dark:border-dark-700 dark:bg-dark-800 md:grid-cols-[72px_minmax(0,1fr)_140px_auto]"
+          class="qr-row grid items-center gap-4 rounded border border-gray-200 bg-white p-4 dark:border-dark-700 dark:bg-dark-800"
         >
           <div class="h-20 w-20 overflow-hidden rounded border border-gray-200 bg-white p-1 dark:border-dark-600">
             <img :src="item.image_data" :alt="item.name" class="h-full w-full object-contain" />
@@ -244,3 +244,8 @@ async function saveAll() {
 
 onMounted(load)
 </script>
+<style scoped>
+@container app-content (min-width: 40rem) {
+  .qr-row { grid-template-columns: 5rem minmax(0,1fr) auto auto; }
+}
+</style>

@@ -28,7 +28,7 @@
         </div>
 
         <!-- Markdown mode with TOC -->
-        <div v-else-if="isMarkdownMode" class="flex h-full overflow-hidden">
+        <div v-else-if="isMarkdownMode" class="relative flex h-full min-w-0 overflow-hidden">
           <!-- TOC Sidebar -->
           <aside
             v-show="tocVisible"
@@ -70,7 +70,7 @@
           <!-- Content -->
           <div
             ref="markdownContainer"
-            class="markdown-page-content flex-1 h-full overflow-auto p-6 md:p-10"
+            class="markdown-page-content h-full min-w-0 flex-1 overflow-auto p-4 md:p-8"
             v-html="renderedHtml"
             @scroll="onContentScroll"
           ></div>
@@ -455,8 +455,10 @@ onUnmounted(() => {
 <style scoped>
 .custom-page-layout {
   @apply flex flex-col;
-  height: calc(100vh - 64px - 4rem);
+  height: calc(100dvh - 64px - 2rem);
 }
+@media (min-width: 768px) { .custom-page-layout { height: calc(100dvh - 64px - 3rem); } }
+@media (min-width: 1024px) { .custom-page-layout { height: calc(100dvh - 64px - 4rem); } }
 
 .toc-sidebar {
   @apply flex flex-col h-full border-r border-gray-200 dark:border-dark-600 bg-gray-50 dark:bg-dark-800;
@@ -542,6 +544,7 @@ onUnmounted(() => {
 
 <style>
 .markdown-page-content {
+  overflow-wrap: anywhere;
   line-height: 1.7;
   color: inherit;
 }
@@ -556,7 +559,8 @@ onUnmounted(() => {
 .markdown-page-content a { @apply text-primary-500 hover:text-primary-600 underline; }
 .markdown-page-content blockquote { @apply border-l-4 border-gray-300 dark:border-dark-500 pl-4 italic text-gray-600 dark:text-dark-300 my-4; }
 .markdown-page-content img { @apply max-w-full h-auto rounded-lg my-4; }
-.markdown-page-content table { @apply w-full border-collapse my-4; }
+.markdown-page-content table { @apply block w-full overflow-x-auto border-collapse my-4; }
+.markdown-page-content iframe { max-width: 100%; }
 .markdown-page-content th { @apply border border-gray-300 dark:border-dark-500 px-3 py-2 bg-gray-50 dark:bg-dark-700 font-semibold text-left; }
 .markdown-page-content td { @apply border border-gray-300 dark:border-dark-500 px-3 py-2; }
 .markdown-page-content code { @apply bg-gray-100 dark:bg-dark-700 px-1.5 py-0.5 rounded text-sm font-mono; }

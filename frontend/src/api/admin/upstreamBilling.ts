@@ -20,6 +20,13 @@ export interface UpstreamBillingAnomaly {
   cache_read_tokens: number
   estimated_upstream_cost?: number
   site_actual_cost?: number
+  delivered_output_tokens?: number
+  usage_log_id?: number
+  rate_multiplier?: number
+  input_cost?: number
+  cache_creation_cost?: number
+  cache_read_cost?: number
+  output_cost?: number
   waived_downstream_cost: number
   status: string
   note: string
@@ -68,6 +75,9 @@ export interface AutoPauseProbeStatus {
 }
 
 export interface AnomalyQuery {
+  request_id?: string
+  scan_by_id?: boolean
+  before_id?: number
   account_id?: number
   user_id?: string
   kind?: string

@@ -3,13 +3,20 @@ export default {
     upstreamBilling: 'Upstream Billing Audit'
   },
   adminUpstreamBilling: {
+    proof: {
+      title: 'Request evidence', identifiers: 'Request identifiers', settlement: 'Site billing', metering: 'Metered usage',
+      pricing: 'Usage record #{id} · Costs before multiplier and waiver', multiplier: 'Site rate multiplier',
+      search: 'Site or upstream request ID', delivered: 'Output tokens confirmed written by gateway',
+      source: 'Metering comes from gateway records. Charges come from matched site usage records. A dash means evidence is unavailable. Gateway writes and client receipt are verified separately.',
+      lifetime: 'Lifetime waivers', lifetimeHint: 'Since the first recorded waiver', selectMatching: 'Select all {count} matching records'
+    },
     views: { accounts: 'Daily accounts', anomalies: 'Request anomalies' },
     loadFailed: 'Could not load data. Refresh to try again.',
     title: 'Upstream Billing Audit',
     site: {
       variance: 'Estimated variance at site rates', varianceBasis: 'Daily variance is estimated by applying the upstream charge variance percentage to site charges before waivers. The percentage compares upstream charges with local standard cost at the agreed upstream rate.',
       gross: 'Site charge before waivers', waived: 'Site amount waived', charged: 'Site billed amount',
-      input: 'Input tokens', output: 'Output tokens', cacheRead: 'Cache read', cacheWrite: 'Cache write',
+      input: 'Input tokens', output: 'Metered output tokens', cacheRead: 'Cache read', cacheWrite: 'Cache write',
       detail: 'Error detail', upstreamVariance: 'Upstream charge variance (%)', refresh: 'Re-check to retrieve site amounts'
     },
     description: 'Check what each upstream actually charged us and whether it should have. Failed requests are already free for users; if the upstream still billed them, export the details to claim a refund.',
@@ -87,7 +94,7 @@ export default {
       selectAll: 'Select all records on this page',
       selectRow: 'Select record {id}',
       clear: 'Clear selection',
-      exportCsv: 'Export page CSV',
+      exportCsv: 'Export CSV',
       updated: 'Updated {count} record(s)',
       prev: 'Previous',
       next: 'Next',
@@ -111,7 +118,7 @@ export default {
       title: 'Customer screenshot preview',
       heading: 'Customer billing review',
       count: '{count} record(s) in this preview',
-      fields: { time: 'Time', model: 'Model', reason: 'Reason', waived: 'Amount waived' },
+      fields: { time: 'Time', model: 'Model', reason: 'Reason', waived: 'Amount waived', requestId: 'Site request ID', charged: 'Site charge', delivered: 'Output tokens confirmed written' },
       reasons: {
         waived_upstream_incomplete: 'Response ended early',
         waived_client_gone: 'Disconnected before receiving a response',
@@ -135,7 +142,7 @@ export default {
       waived_unverified_usage: 'Client disconnected; unverifiable output was waived',
       waived_verified_usage: 'Client disconnected; verified usage was waived',
       waived_upstream_incomplete: 'Upstream dropped mid-stream; user did not get a full reply',
-      waived_client_gone: 'User gave up before receiving any content',
+      waived_client_gone: 'Downstream connection closed before the gateway wrote content',
       upstream_error_event: 'Upstream returned an error (e.g. out of balance)'
     },
     usage: {

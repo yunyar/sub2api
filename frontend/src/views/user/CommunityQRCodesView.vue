@@ -1,6 +1,6 @@
 <template>
   <AppLayout>
-    <div class="mx-auto w-full max-w-5xl space-y-6">
+    <div class="min-w-0 w-full space-y-6">
       <div>
         <h1 class="text-2xl font-semibold text-gray-900 dark:text-white">
           {{ t('communityQRCodes.title') }}
@@ -26,11 +26,11 @@
         </div>
       </div>
 
-      <div v-else class="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+      <div v-else class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,16rem),1fr))] gap-5">
         <article
           v-for="item in items"
           :key="item.id"
-          class="card flex flex-col p-5"
+          class="card flex min-w-0 flex-col p-5 [overflow-wrap:anywhere]"
         >
           <button type="button" :aria-label="t('communityQRCodes.enlarge')" class="mx-auto aspect-square w-full max-w-64 cursor-zoom-in overflow-hidden rounded border border-gray-200 bg-white p-3 transition hover:shadow-lg focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-dark-600" @click="preview = item">
             <img :src="item.image_data" :alt="item.name" class="h-full w-full object-contain" />

@@ -66,6 +66,17 @@ func TestUpstreamBillingAuditRepositoryWithPostgres(t *testing.T) {
 	require.Nil(t, items[0].UserID)
 	require.Nil(t, items[0].SiteActualCost)
 	require.Nil(t, items[1].SiteActualCost, "missing site usage must not be reported as a zero charge")
+	require.Nil(t, items[1].DeliveredOutputTokens)
+	for _, requestID := range []string{"client:a", "up-a"} {
+		found, count, lookupErr := repo.ListAnomalies(ctx, service.UpstreamBillingAnomalyFilter{RequestID: requestID, Page: 1, PageSize: 30})
+		require.NoError(t, lookupErr)
+		require.EqualValues(t, 1, count)
+		require.Equal(t, items[1].ID, found[0].ID)
+	}
+	next, _, err := repo.ListAnomalies(ctx, service.UpstreamBillingAnomalyFilter{BeforeID: &items[0].ID, ScanByID: true, Page: 1, PageSize: 1})
+	require.NoError(t, err)
+	require.Len(t, next, 1)
+	require.Equal(t, items[1].ID, next[0].ID)
 
 	summary, err := repo.SummarizeAnomalies(ctx, service.UpstreamBillingAnomalyFilter{})
 	require.NoError(t, err)

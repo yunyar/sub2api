@@ -1,22 +1,9 @@
 <template>
-  <div class="mx-auto w-full min-w-0 max-w-7xl">
+  <div class="w-full min-w-0">
     <div v-show="!shareOpen" class="space-y-6">
     <header class="flex flex-wrap items-center justify-between gap-4">
       <h1 class="text-2xl font-semibold text-gray-900 dark:text-white">{{ t('adminUpstreamBilling.title') }}</h1>
       <div class="flex flex-wrap items-center gap-2">
-        <div class="inline-flex rounded-lg bg-gray-100 p-1 dark:bg-dark-800">
-          <button
-            v-for="r in ranges"
-            :key="r.days"
-            type="button"
-            :aria-pressed="rangeDays === r.days"
-            class="rounded-md px-3 py-1.5 text-sm font-medium transition"
-            :class="rangeDays === r.days ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white' : 'text-gray-500 hover:text-gray-700 dark:text-dark-400 dark:hover:text-dark-200'"
-            @click="setRange(r.days)"
-          >
-            {{ t(r.label) }}
-          </button>
-        </div>
         <button type="button" class="btn btn-secondary" @click="openPolicy">
           <Icon name="edit" size="sm" class="mr-1.5" />
           {{ t('adminUpstreamBilling.policy.title') }}
@@ -28,7 +15,8 @@
       </div>
     </header>
 
-    <section class="grid grid-cols-2 border-y border-gray-200 dark:border-dark-700 lg:grid-cols-4">
+    <DateRangePicker :start-date="range.start_date" :end-date="range.end_date" @change="setRange" />
+    <section class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] border-y border-gray-200 dark:border-dark-700">
       <div
         v-for="s in stats"
         :key="s.key"
@@ -93,7 +81,7 @@
         <p class="mt-1 max-w-md text-sm text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.emptyHint') }}</p>
       </div>
 
-      <div v-else-if="accounts.length" class="grid min-w-0 gap-3 lg:grid-cols-2">
+      <div v-else-if="accounts.length" class="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,25rem),1fr))] gap-3">
         <article v-for="a in accounts" :key="a.accountId" class="min-w-0 rounded-lg border border-gray-200 p-4 dark:border-dark-700">
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
@@ -226,7 +214,8 @@
               <option value="">{{ t('adminUpstreamBilling.anomalies.allKinds') }}</option>
               <option v-for="kind in anomalyKinds" :key="kind" :value="kind">{{ kindLabel(kind) }}</option>
             </select>
-            <form class="flex max-w-full items-center gap-2" @submit.prevent="applyUserFilter">
+            <form class="flex max-w-full flex-wrap items-center gap-2" @submit.prevent="applyUserFilter">
+              <input v-model.trim="requestFilterInput" class="input h-9 min-w-0 w-44 py-1 text-sm" :aria-label="t('adminUpstreamBilling.proof.search')" :placeholder="t('adminUpstreamBilling.proof.search')" />
               <input v-model.trim="userFilterInput" class="input h-9 min-w-0 w-32 py-1 text-sm" inputmode="numeric" pattern="[1-9][0-9]*" :aria-label="t('adminUpstreamBilling.anomalies.userId')" :placeholder="t('adminUpstreamBilling.anomalies.userId')" />
               <button class="btn btn-secondary btn-sm h-9" type="submit">{{ t('adminUpstreamBilling.anomalies.filterUser') }}</button>
             </form>
@@ -244,23 +233,24 @@
                 <button type="button" class="btn btn-ghost btn-sm w-full" @click="columnPreference = [...defaultColumns]">{{ t('common.reset') }}</button>
               </div>
             </div>
-            <button type="button" class="btn btn-secondary btn-sm h-9" :disabled="anomaliesLoading || anomalies.length === 0" @click="openShare">
+            <button type="button" class="btn btn-secondary btn-sm h-9" :disabled="selecting || anomaliesLoading || anomalies.length === 0" @click="openShare">
               <Icon name="eye" size="xs" class="mr-1" />
               {{ t('adminUpstreamBilling.share.title') }}
             </button>
-            <button type="button" class="btn btn-secondary btn-sm h-9" :disabled="anomaliesLoading || anomalies.length === 0" @click="exportCsv">
+            <button type="button" class="btn btn-secondary btn-sm h-9" :disabled="selecting || anomaliesLoading || anomalies.length === 0" @click="exportCsv">
               <Icon name="download" size="xs" class="mr-1" />
               {{ t('adminUpstreamBilling.anomalies.exportCsv') }}
             </button>
           </div>
         </div>
 
-        <div v-if="selected.length" class="flex flex-wrap items-center gap-2 bg-primary-50 px-5 py-2.5 text-sm dark:bg-primary-500/10">
-          <span class="font-medium text-primary-700 dark:text-primary-300">{{ t('adminUpstreamBilling.anomalies.selected', { count: selected.length }) }}</span>
-          <button type="button" class="btn btn-secondary btn-sm" @click="openHandling()">
+        <div v-if="selected.size || total > anomalies.length" class="flex flex-wrap items-center gap-2 bg-primary-50 px-5 py-2.5 text-sm dark:bg-primary-500/10">
+          <span class="font-medium text-primary-700 dark:text-primary-300">{{ t('adminUpstreamBilling.anomalies.selected', { count: selected.size }) }}</span>
+          <button v-if="selected.size < total" type="button" class="btn btn-ghost btn-sm" :disabled="selecting || anomaliesLoading" @click="selectMatching">{{ t(selecting ? 'common.loading' : 'adminUpstreamBilling.proof.selectMatching', { count: total }) }}</button>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="!selected.size || selecting" @click="openHandling()">
             {{ t('adminUpstreamBilling.handling.batch') }}
           </button>
-          <button type="button" class="ml-auto text-gray-500 hover:text-gray-700 dark:text-dark-400" @click="selected = []">{{ t('adminUpstreamBilling.anomalies.clear') }}</button>
+          <button type="button" class="ml-auto text-gray-500 hover:text-gray-700 dark:text-dark-400" @click="clearSelection">{{ t('adminUpstreamBilling.anomalies.clear') }}</button>
         </div>
 
         <div v-if="anomaliesLoading" class="space-y-2 p-5">
@@ -280,7 +270,7 @@
           <table class="w-full text-sm">
             <thead class="text-xs text-gray-500 dark:text-dark-400">
               <tr class="border-b border-gray-100 dark:border-dark-700">
-                <th class="w-10 px-5 py-2.5"><input type="checkbox" class="rounded" :aria-label="t('adminUpstreamBilling.anomalies.selectAll')" :checked="allSelected" @change="toggleAll" /></th>
+                <th class="w-10 px-5 py-2.5"><input type="checkbox" class="rounded" :disabled="selecting" :indeterminate="!allSelected && anomalies.some(a => selected.has(a.id))" :aria-label="t('adminUpstreamBilling.anomalies.selectAll')" :checked="allSelected" @change="toggleAll" /></th>
                 <th v-for="key in columns" :key="key" scope="col" class="whitespace-nowrap px-3 py-2.5 font-medium" :class="moneyColumns.includes(key) ? 'text-right' : 'text-left'">{{ t(anomalyColumns[key]) }}</th>
                 <th scope="col" class="px-3 py-2.5 text-right">{{ t('common.actions') }}</th>
               </tr>
@@ -289,14 +279,15 @@
               <template v-for="a in anomalies" :key="a.id">
                 <tr
                   class="border-b border-gray-50 transition hover:bg-gray-50/70 dark:border-dark-800 dark:hover:bg-dark-800/60"
-                  :class="selected.includes(a.id) && 'bg-primary-50/50 dark:bg-primary-500/5'"
+                  :class="selected.has(a.id) && 'bg-primary-50/50 dark:bg-primary-500/5'"
                 >
-                  <td class="px-5 py-3" @click.stop><input v-model="selected" type="checkbox" class="rounded" :aria-label="t('adminUpstreamBilling.anomalies.selectRow', { id: a.id })" :value="a.id" /></td>
-                  <td v-for="key in columns" :key="key" class="px-3 py-2.5 text-sm" :class="moneyColumns.includes(key) ? 'whitespace-nowrap text-right tabular-nums' : 'min-w-max break-words'">
+                  <td class="px-5 py-3" @click.stop><input :checked="selected.has(a.id)" :disabled="selecting" type="checkbox" class="rounded" :aria-label="t('adminUpstreamBilling.anomalies.selectRow', { id: a.id })" @change="toggleRow(a)" /></td>
+                  <td v-for="key in columns" :key="key" class="px-3 py-2.5 text-sm" :class="moneyColumns.includes(key) ? 'whitespace-nowrap text-right tabular-nums' : 'min-w-24 max-w-sm [overflow-wrap:anywhere]'">
                     <span v-if="key === 'status'" class="inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium" :class="statusChip(a.status)">{{ cell(a, key) }}</span>
                     <span v-else>{{ cell(a, key) }}</span>
                   </td>
                   <td class="whitespace-nowrap px-3 py-2.5 text-right">
+                    <button type="button" class="btn btn-ghost btn-sm" @click="evidence = a">{{ t('adminUpstreamBilling.proof.title') }}</button>
                     <button type="button" class="btn btn-secondary btn-sm" @click="openHandling(a)">{{ t('adminUpstreamBilling.handling.title') }}</button>
                     <button v-if="a.request_id || a.upstream_request_id" type="button" class="btn btn-ghost btn-sm" :title="t('adminUpstreamBilling.anomalies.copy')" :aria-label="t('adminUpstreamBilling.anomalies.copy')" @click="copyIds(a)"><Icon :name="copiedId === a.id ? 'check' : 'copy'" size="xs" /></button>
                   </td>
@@ -306,7 +297,7 @@
           </table>
         </div>
 
-        <div v-if="pages > 1" class="flex items-center justify-between border-t border-gray-100 px-5 py-3 text-sm text-gray-500 dark:border-dark-700 dark:text-dark-400">
+        <div v-if="pages > 1" class="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 px-5 py-3 text-sm text-gray-500 dark:border-dark-700 dark:text-dark-400">
           <span>{{ t('adminUpstreamBilling.anomalies.page', { page, pages, total }) }}</span>
           <div class="flex gap-2">
             <button type="button" class="btn btn-secondary btn-sm" :disabled="page <= 1" @click="goPage(page - 1)">{{ t('adminUpstreamBilling.anomalies.prev') }}</button>
@@ -317,6 +308,30 @@
     </section>
     </div>
 
+    <BaseDialog :show="!!evidence" :title="t('adminUpstreamBilling.proof.title')" @close="evidence = null">
+      <template v-if="evidence">
+        <p class="mb-3 text-sm font-semibold">{{ kindLabel(evidence.kind) }}</p>
+        <section v-for="group in evidenceGroups" :key="group.title" class="border-t py-3 dark:border-dark-700">
+          <h4 class="mb-2 text-xs font-semibold text-gray-500">{{ t(group.title) }}</h4>
+          <dl class="grid grid-cols-[minmax(6rem,1fr)_minmax(0,2fr)] gap-x-3 gap-y-1 text-sm">
+            <template v-for="key in group.keys" :key="key">
+              <dt>{{ t(anomalyColumns[key]) }}</dt>
+              <dd class="text-right tabular-nums [overflow-wrap:anywhere]">{{ key === 'time' ? new Date(evidence.created_at).toLocaleString(locale) : cell(evidence, key) }}</dd>
+            </template>
+          </dl>
+        </section>
+        <section v-if="evidence.usage_log_id != null" class="border-t py-3 dark:border-dark-700">
+          <h4 class="mb-2 text-xs font-semibold text-gray-500">{{ t('adminUpstreamBilling.proof.pricing', { id: evidence.usage_log_id }) }}</h4>
+          <dl class="grid grid-cols-2 gap-y-1 text-sm">
+            <template v-for="[label, amount] in [['input', evidence.input_cost], ['cacheWrite', evidence.cache_creation_cost], ['cacheRead', evidence.cache_read_cost], ['output', evidence.output_cost]] as const" :key="label">
+              <dt>{{ t(`adminUpstreamBilling.site.${label}`) }}</dt><dd class="text-right tabular-nums">{{ formatMoney(amount, 8) }}</dd>
+            </template>
+            <dt>{{ t('adminUpstreamBilling.proof.multiplier') }}</dt><dd class="text-right">{{ evidence.rate_multiplier ?? '—' }}</dd>
+          </dl>
+        </section>
+        <p class="text-xs text-gray-500">{{ t('adminUpstreamBilling.proof.source') }}</p>
+      </template>
+    </BaseDialog>
     <BaseDialog :show="shareOpen" :title="t('adminUpstreamBilling.share.title')" width="wide" @close="shareOpen = false">
       <fieldset class="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
         <label v-for="field in shareFields" :key="field" class="inline-flex items-center gap-2">
@@ -326,7 +341,7 @@
       </fieldset>
       <section class="overflow-hidden rounded-lg border border-gray-200 bg-white text-gray-900 dark:border-dark-700 dark:bg-dark-900 dark:text-dark-100">
         <h4 class="border-b border-gray-200 px-3 py-3 text-sm font-semibold dark:border-dark-700">{{ t('adminUpstreamBilling.share.heading') }}</h4>
-        <table class="w-full table-fixed text-left text-xs sm:text-sm">
+        <div class="overflow-x-auto"><table class="w-full text-left text-xs sm:text-sm">
           <thead class="bg-gray-50 text-gray-600 dark:bg-dark-800 dark:text-dark-300">
             <tr>
               <th v-for="field in visibleShareFields" :key="field" scope="col" class="break-words px-2 py-2 font-medium sm:px-3">{{ t(`adminUpstreamBilling.share.fields.${field}`) }}</th>
@@ -337,7 +352,7 @@
               <td v-for="field in visibleShareFields" :key="field" class="break-words px-2 py-2 align-top tabular-nums sm:px-3">{{ row[field] }}</td>
             </tr>
           </tbody>
-        </table>
+        </table></div>
       </section>
       <template #footer>
         <span class="mr-auto text-xs text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.share.count', { count: shareRows.length }) }}</span>
@@ -407,6 +422,7 @@ import { onClickOutside, useStorage } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import { adminAPI } from '@/api'
 import { useAppStore } from '@/stores'
 import type {
@@ -435,9 +451,12 @@ function toggleColumn(key: AnomalyColumn) {
   columnPreference.value = shown.includes(key) ? shown.filter(k => k !== key) : [...shown, key]
 }
 
-const ranges = [
-  { days: 7, label: 'adminUpstreamBilling.range.d7' },
-  { days: 30, label: 'adminUpstreamBilling.range.d30' }
+const evidence = ref<UpstreamBillingAnomaly | null>(null)
+const evidenceGroups: { title: string; keys: AnomalyColumn[] }[] = [
+  { title: 'adminUpstreamBilling.proof.identifiers', keys: ['time', 'model', 'userId', 'requestId', 'upstreamRequestId'] },
+  { title: 'adminUpstreamBilling.proof.settlement', keys: ['gross', 'waived', 'charged'] },
+  { title: 'adminUpstreamBilling.proof.metering', keys: ['input', 'cacheRead', 'cacheWrite', 'output', 'delivered'] },
+  { title: 'adminUpstreamBilling.handling.title', keys: ['status', 'detail', 'note'] }
 ]
 const statusFilters: StatusFilter[] = ['open', 'disputed', 'resolved', 'ignored', 'all']
 const handlingStatuses = ['open', 'disputed', 'resolved', 'ignored'] as const
@@ -458,7 +477,11 @@ const pageSize = 30
 const views = ['accounts', 'anomalies'] as const
 const activeView = ref<(typeof views)[number]>('accounts')
 
-const rangeDays = ref(7)
+const today = new Date()
+const weekStart = new Date(today)
+weekStart.setDate(today.getDate() - 6)
+const range = ref({ start_date: ymd(weekStart), end_date: ymd(today) })
+const lifetime = ref<number | null>(null)
 const loading = ref(true)
 const running = ref(false)
 const anomaliesLoading = ref(true)
@@ -474,13 +497,17 @@ const accountFilter = ref(0)
 const kindFilter = ref('')
 const userFilterInput = ref('')
 const userFilter = ref('')
-const shareFields = ['time', 'model', 'reason', 'waived'] as const
+const requestFilterInput = ref('')
+const requestFilter = ref('')
+const shareFields = ['time', 'model', 'reason', 'waived', 'requestId', 'charged', 'delivered'] as const
 type ShareField = (typeof shareFields)[number]
 const shareOpen = ref(false)
-const shareColumns = ref<ShareField[]>([...shareFields])
+const shareColumns = ref<ShareField[]>(['time', 'model', 'reason', 'waived'])
 const visibleShareFields = computed(() => shareFields.filter((field) => shareColumns.value.includes(field)))
 const shareRows = ref<Record<ShareField, string>[]>([])
-const selected = ref<number[]>([])
+const selected = ref(new Map<number, UpstreamBillingAnomaly>())
+const selecting = ref(false)
+let selectionVersion = 0
 const expanded = reactive(new Set<number>())
 const copiedId = ref<number | null>(null)
 const page = ref(1)
@@ -510,17 +537,24 @@ const stats = computed(() => {
   const attention = accounts.value.filter((a) => needsAttention(a.verdict)).length
   return [
     {
+      key: 'waived',
+      label: t('adminUpstreamBilling.stats.waived'),
+      value: formatMoney(ready ? waivedCost : null),
+      hint: `${range.value.start_date} – ${range.value.end_date}`,
+      valueClass: 'text-gray-900 dark:text-white'
+    },
+    {
+      key: 'lifetime',
+      label: t('adminUpstreamBilling.proof.lifetime'),
+      value: formatMoney(lifetime.value),
+      hint: t('adminUpstreamBilling.proof.lifetimeHint'),
+      valueClass: 'text-gray-900 dark:text-white'
+    },
+    {
       key: 'charged',
       label: t('adminUpstreamBilling.site.charged'),
       value: formatMoney(ready ? charged : null),
       hint: t('adminUpstreamBilling.stats.closedDays'),
-      valueClass: 'text-gray-900 dark:text-white'
-    },
-    {
-      key: 'waived',
-      label: t('adminUpstreamBilling.stats.waived'),
-      value: formatMoney(ready ? waivedCost : null),
-      hint: t('adminUpstreamBilling.stats.waivedHint'),
       valueClass: 'text-gray-900 dark:text-white'
     },
     {
@@ -606,10 +640,50 @@ function statusChip(status: string) {
   }
 }
 
-const allSelected = computed(() => anomalies.value.length > 0 && anomalies.value.every((a) => selected.value.includes(a.id)))
+const allSelected = computed(() => anomalies.value.length > 0 && anomalies.value.every((a) => selected.value.has(a.id)))
 
 function toggleAll() {
-  selected.value = allSelected.value ? [] : anomalies.value.map((a) => a.id)
+  if (selecting.value) return
+  const remove = allSelected.value
+  for (const a of anomalies.value) {
+    if (remove) selected.value.delete(a.id)
+    else selected.value.set(a.id, a)
+  }
+}
+
+function toggleRow(a: UpstreamBillingAnomaly) {
+  if (selected.value.has(a.id)) selected.value.delete(a.id)
+  else selected.value.set(a.id, a)
+}
+
+function clearSelection() {
+  selectionVersion++
+  selecting.value = false
+  selected.value.clear()
+}
+
+async function selectMatching() {
+  const version = ++selectionVersion
+  const params = anomalyParams()
+  const rows = new Map<number, UpstreamBillingAnomaly>()
+  let before: number | undefined
+  selecting.value = true
+  try {
+    for (;;) {
+      const res = await adminAPI.upstreamBilling.listAnomalies({ ...params, scan_by_id: true, before_id: before, page_size: 1000 })
+      if (version !== selectionVersion) return
+      for (const a of res.items) rows.set(a.id, a)
+      if (res.items.length < 1000) break
+      const last = res.items[res.items.length - 1].id
+      if (before !== undefined && last >= before) throw new Error(t('adminUpstreamBilling.loadFailed'))
+      before = last
+    }
+    selected.value = rows
+  } catch (err) {
+    if (version === selectionVersion) appStore.showError(errorMessage(err))
+  } finally {
+    if (version === selectionVersion) selecting.value = false
+  }
 }
 
 function toggleExpanded(id: number) {
@@ -621,16 +695,10 @@ function ymd(d: Date) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-function dateRange() {
-  const end = new Date()
-  const start = new Date(end)
-  start.setDate(end.getDate() - (rangeDays.value - 1))
-  return { start_date: ymd(start), end_date: ymd(end) }
-}
-
 function anomalyParams() {
   return {
-    ...dateRange(),
+    ...range.value,
+    request_id: requestFilter.value || undefined,
     account_id: accountFilter.value || undefined,
     user_id: userFilter.value || undefined,
     kind: kindFilter.value || undefined,
@@ -640,6 +708,7 @@ function anomalyParams() {
 
 function applyUserFilter() {
   userFilter.value = userFilterInput.value
+  requestFilter.value = requestFilterInput.value
   void reloadAnomalies()
 }
 
@@ -652,7 +721,6 @@ async function loadAnomalies() {
   const filter = statusFilter.value
   anomaliesLoading.value = true
   anomaliesFailed.value = false
-  selected.value = []
   try {
     const res = await adminAPI.upstreamBilling.listAnomalies({ ...anomalyParams(), page: page.value, page_size: pageSize })
     if (request !== anomaliesRequest) return
@@ -673,6 +741,7 @@ async function loadAnomalies() {
 }
 
 async function reloadAnomalies() {
+  clearSelection()
   page.value = 1
   for (const status of statusFilters) delete statusCounts[status]
   await loadAnomalies()
@@ -683,10 +752,9 @@ async function loadOverview() {
   loading.value = true
   overviewFailed.value = false
   try {
-    const range = dateRange()
     const [recs, sum, pausedList] = await Promise.all([
-      adminAPI.upstreamBilling.listReconciliations(range),
-      adminAPI.upstreamBilling.summarizeAnomalies(range),
+      adminAPI.upstreamBilling.listReconciliations(range.value),
+      adminAPI.upstreamBilling.summarizeAnomalies(range.value),
       adminAPI.upstreamBilling.listAutoPause()
     ])
     if (request !== overviewRequest) return
@@ -706,15 +774,26 @@ async function loadAll() {
   await Promise.all([loadOverview(), reloadAnomalies()])
 }
 
-function setRange(days: number) {
-  if (rangeDays.value === days) return
-  rangeDays.value = days
+async function loadLifetime() {
+  try {
+    const totals = await adminAPI.upstreamBilling.summarizeAnomalies({})
+    lifetime.value = totals.reduce((sum, row) => sum + row.waived_downstream_cost, 0)
+  } catch (err) {
+    lifetime.value = null
+    appStore.showError(errorMessage(err))
+  }
+}
+
+function setRange(dates: { startDate: string; endDate: string }) {
+  if (!dates.startDate || !dates.endDate || dates.endDate < dates.startDate) return
+  range.value = { start_date: dates.startDate, end_date: dates.endDate }
   reconciliations.value = []
   expanded.clear()
   void loadAll()
 }
 
 function setStatusFilter(f: StatusFilter) {
+  clearSelection()
   statusFilter.value = f
   page.value = 1
   void loadAnomalies()
@@ -728,9 +807,9 @@ function goPage(p: number) {
 async function runAll() {
   running.value = true
   try {
-    const res = await adminAPI.upstreamBilling.runReconcile(undefined, Math.max(rangeDays.value, 7))
+    const res = await adminAPI.upstreamBilling.runReconcile(undefined, reconcileDays())
     appStore.showSuccess(t('adminUpstreamBilling.runDone', { count: res.accounts }))
-    await loadAll()
+    await Promise.all([loadAll(), loadLifetime()])
   } catch (err) {
     appStore.showError(errorMessage(err))
   } finally {
@@ -741,9 +820,9 @@ async function runAll() {
 async function runOne(accountId: number) {
   running.value = true
   try {
-    await adminAPI.upstreamBilling.runReconcile(accountId, Math.max(rangeDays.value, 7))
+    await adminAPI.upstreamBilling.runReconcile(accountId, reconcileDays())
     appStore.showSuccess(t('adminUpstreamBilling.runDone', { count: 1 }))
-    await loadAll()
+    await Promise.all([loadAll(), loadLifetime()])
   } catch (err) {
     appStore.showError(errorMessage(err))
   } finally {
@@ -751,11 +830,15 @@ async function runOne(accountId: number) {
   }
 }
 
+function reconcileDays() {
+  return Math.max(7, Math.round((Date.parse(ymd(new Date())) - Date.parse(range.value.start_date)) / 86400000) + 1)
+}
+
 function openHandling(anomaly?: UpstreamBillingAnomaly) {
   handlingStatus.value = handlingStatuses.find((status) => status === anomaly?.status) ?? ''
   handlingNote.value = anomaly?.note || ''
   handlingError.value = ''
-  handlingIds.value = anomaly ? [anomaly.id] : [...selected.value]
+  handlingIds.value = anomaly ? [anomaly.id] : [...selected.value.keys()]
 }
 
 async function saveHandling() {
@@ -763,9 +846,15 @@ async function saveHandling() {
   handlingSaving.value = true
   handlingError.value = ''
   try {
-    const res = await adminAPI.upstreamBilling.updateAnomalyStatus(handlingIds.value, handlingStatus.value, handlingNote.value.trim())
-    appStore.showSuccess(t('adminUpstreamBilling.anomalies.updated', { count: res.updated }))
-    handlingIds.value = []
+    let updated = 0
+    while (handlingIds.value.length) {
+      const batch = handlingIds.value.slice(0, 1000)
+      const res = await adminAPI.upstreamBilling.updateAnomalyStatus(batch, handlingStatus.value, handlingNote.value.trim())
+      updated += res.updated
+      for (const id of batch) selected.value.delete(id)
+      handlingIds.value = handlingIds.value.slice(batch.length)
+    }
+    appStore.showSuccess(t('adminUpstreamBilling.anomalies.updated', { count: updated }))
     await loadAll()
   } catch (err) {
     handlingError.value = errorMessage(err)
@@ -824,29 +913,31 @@ function csvCell(v: unknown) {
 }
 
 function openShare() {
-  const rows = selected.value.length ? anomalies.value.filter((a) => selected.value.includes(a.id)) : anomalies.value
+  const rows = selected.value.size ? [...selected.value.values()] : anomalies.value
   shareRows.value = rows.map((a) => ({
     time: shortTime(a.created_at),
     model: a.model || '—',
     reason: t(`adminUpstreamBilling.share.reasons.${anomalyKinds.includes(a.kind) ? a.kind : 'other'}`),
-    waived: String(cell(a, 'waived'))
+    waived: String(cell(a, 'waived')),
+    requestId: String(cell(a, 'requestId')),
+    charged: String(cell(a, 'charged')),
+    delivered: String(cell(a, 'delivered'))
   }))
   shareOpen.value = true
 }
 
 function exportCsv() {
-  const rows = selected.value.length ? anomalies.value.filter((a) => selected.value.includes(a.id)) : anomalies.value
+  const rows = selected.value.size ? [...selected.value.values()] : anomalies.value
   const header = columns.value.map(key => t(anomalyColumns[key]))
   const lines = rows.map(a => columns.value.map(key => cell(a, key, true)))
   const csv = '﻿' + [header, ...lines].map((r) => r.map(csvCell).join(',')).join('\n')
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
   const link = document.createElement('a')
-  const range = dateRange()
   link.href = url
-  link.download = `upstream-failed-requests-${range.start_date}_${range.end_date}.csv`
+  link.download = `upstream-failed-requests-${range.value.start_date}_${range.value.end_date}.csv`
   link.click()
   URL.revokeObjectURL(url)
 }
 
-onMounted(loadAll)
+onMounted(() => Promise.all([loadAll(), loadLifetime()]))
 </script>

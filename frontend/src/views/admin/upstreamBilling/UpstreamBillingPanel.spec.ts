@@ -43,6 +43,7 @@ async function mountPanel() {
     global: {
       stubs: {
         Icon: true,
+        DateRangePicker: true,
         BaseDialog: {
           props: ['show', 'title'],
           template: '<div v-if="show" role="dialog" :aria-label="title"><slot/><slot name="footer"/></div>'
@@ -56,6 +57,44 @@ async function mountPanel() {
 }
 
 describe('UpstreamBillingPanel', () => {
+  it('keeps selections on navigation and processes all matching pages in bounded batches', async () => {
+    const wrapper = await mountPanel()
+    const rows = Array.from({ length: 1002 }, (_, i) => ({ ...first, id: 1002 - i }))
+    api.listAnomalies.mockImplementation(async params => {
+      if (params.scan_by_id) return { items: rows.filter(r => !params.before_id || r.id < params.before_id).slice(0, 1000) }
+      return { items: rows.slice((params.page - 1) * 30, params.page * 30), total: rows.length, pages: 34 }
+    })
+    const button = (key: string) => wrapper.findAll('button').find(b => b.text() === key)!
+    await wrapper.get('input[aria-label="adminUpstreamBilling.proof.search"]').setValue('test-id')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    await wrapper.get('tbody input').setValue(true)
+    await button('adminUpstreamBilling.anomalies.next').trigger('click')
+    await flushPromises()
+    await button('adminUpstreamBilling.share.title').trigger('click')
+    expect(wrapper.get('[role=dialog]').findAll('tbody tr')).toHaveLength(1)
+    await button('common.close').trigger('click')
+    await button('adminUpstreamBilling.proof.selectMatching').trigger('click')
+    await flushPromises()
+    expect(api.listAnomalies).toHaveBeenCalledWith(expect.objectContaining({ request_id: 'test-id', before_id: 3, scan_by_id: true }))
+    await button('adminUpstreamBilling.handling.batch').trigger('click')
+    await wrapper.get('[role=dialog] select').setValue('resolved')
+    await wrapper.get('[role=dialog] form').trigger('submit')
+    await flushPromises()
+    const ids = api.updateAnomalyStatus.mock.calls.slice(-2).flatMap(args => args[0])
+    expect(ids).toEqual(rows.map(r => r.id))
+  })
+
+  it('changes the reporting dates without filtering lifetime waivers', async () => {
+    api.summarizeAnomalies.mockImplementation(async q => [{ waived_downstream_cost: q.start_date ? 12 : 640 }])
+    const wrapper = await mountPanel()
+    wrapper.findComponent({ name: 'DateRangePicker' }).vm.$emit('change', { startDate: '2026-12-02', endDate: '2026-12-02' })
+    await flushPromises()
+    expect(api.summarizeAnomalies).toHaveBeenLastCalledWith({ start_date: '2026-12-02', end_date: '2026-12-02' })
+    expect(wrapper.text()).toContain('$640.00')
+    expect(wrapper.text()).toContain('$12.00')
+    api.summarizeAnomalies.mockResolvedValue([])
+  })
   it('persists a chosen column and exports only the selected fields', async () => {
     localStorage.clear()
     const wrapper = await mountPanel()

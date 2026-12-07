@@ -4,10 +4,17 @@ export default {
   },
   adminUpstreamBilling: {
     title: '上游扣费核对',
+    proof: {
+      title: '核对凭证', identifiers: '请求信息', settlement: '本站结算', metering: '用量记录',
+      pricing: '使用记录 #{id} · 倍率及减免前费用', multiplier: '本站计费倍率',
+      search: '本站或上游请求号', delivered: '网关已确认写出的输出 Token',
+      source: '用量来自网关计量记录，实扣来自匹配的本站使用记录。缺少记录显示为「—」。网关写出量与客户实际接收量需分别核对。',
+      lifetime: '共为用户免扣', lifetimeHint: '自首条免扣台账记录起累计', selectMatching: '选择全部 {count} 条匹配记录'
+    },
     site: {
       variance: '上游差额（本站折算）', varianceBasis: '折算差额按每日本站减免前应计金额乘以上游实扣偏差率估算。偏差率以本地标准成本乘约定上游倍率为基准。',
       gross: '本站减免前应计', waived: '本站已减免', charged: '本站实际计费',
-      input: '输入 Token', output: '输出 Token', cacheRead: '缓存读取', cacheWrite: '缓存写入',
+      input: '输入 Token', output: '计量输出 Token', cacheRead: '缓存读取', cacheWrite: '缓存写入',
       detail: '异常详情', upstreamVariance: '上游实扣偏差率', refresh: '请重新核对以补全本站金额'
     },
     views: { accounts: '账号日账', anomalies: '异常请求' },
@@ -87,7 +94,7 @@ export default {
       selectAll: '选择本页全部记录',
       selectRow: '选择记录 {id}',
       clear: '取消选择',
-      exportCsv: '导出本页 CSV',
+      exportCsv: '导出 CSV',
       updated: '已更新 {count} 条',
       prev: '上一页',
       next: '下一页',
@@ -111,7 +118,7 @@ export default {
       title: '客户截图预览',
       heading: '客户对账明细',
       count: '本次预览 {count} 条',
-      fields: { time: '时间', model: '模型', reason: '情况', waived: '免扣金额' },
+      fields: { time: '时间', model: '模型', reason: '情况', waived: '免扣金额', requestId: '本站请求号', charged: '本站实际计费', delivered: '网关确认写出 Token' },
       reasons: {
         waived_upstream_incomplete: '回复中途结束',
         waived_client_gone: '收到回复前断开',
@@ -133,7 +140,7 @@ export default {
     },
     kind: {
       waived_upstream_incomplete: '上游中途断开，用户没收到完整回复',
-      waived_client_gone: '用户等不及先断开了，还没收到任何内容',
+      waived_client_gone: '网关写出内容前，下游连接断开',
       waived_unverified_usage: '客户中途断开，输出量无法核实',
       waived_verified_usage: '客户断开，已免扣可核实的用量',
       upstream_error_event: '上游返回错误（如余额不足），请求失败'

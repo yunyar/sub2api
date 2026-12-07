@@ -635,8 +635,8 @@ onBeforeUnmount(() => { disposed = true; resetRequests(); if (ticker) clearInter
 :global(html.dark .workflow-shell) { border-color: #475569; background: #172033; color: #e5e7eb; }
 :global(html.dark .workflow-history) { border-color: #475569; }
 :global(html.dark .workflow-step) { border-color: #475569; background: #1e293b; }
-@media (max-width: 768px) {
-  .workflow-shell { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+@container (max-width: 46rem) {
+  .workflow-shell { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0, 1fr); }
   .workflow-history { max-height: 180px; border-right: 0; border-bottom: 1px solid #d1d5db; }
   .workflow-main { min-height: 0; padding: 12px; }
 }

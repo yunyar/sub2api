@@ -81,7 +81,7 @@ func parseDateRange(c *gin.Context) (*time.Time, *time.Time, bool) {
 		t = t.AddDate(0, 0, 1)
 		end = &t
 	}
-	return start, end, true
+	return start, end, start == nil || end == nil || start.Before(*end)
 }
 
 func (h *UpstreamBillingAuditHandler) anomalyFilter(c *gin.Context) (service.UpstreamBillingAnomalyFilter, bool) {
@@ -101,6 +101,12 @@ func (h *UpstreamBillingAuditHandler) anomalyFilter(c *gin.Context) (service.Ups
 	f.AccountID, f.UserID = accountID, userID
 	f.Start, f.End = start, end
 	f.Kind = strings.TrimSpace(c.Query("kind"))
+	f.RequestID = strings.TrimSpace(c.Query("request_id"))
+	f.ScanByID = c.Query("scan_by_id") == "true"
+	f.BeforeID, ok = parseOptionalInt64(c, "before_id")
+	if !ok || (f.BeforeID != nil && !f.ScanByID) {
+		return f, false
+	}
 	f.Status = strings.TrimSpace(c.Query("status"))
 	f.Page, _ = strconv.Atoi(c.DefaultQuery("page", "1"))
 	f.PageSize, _ = strconv.Atoi(c.DefaultQuery("page_size", "50"))

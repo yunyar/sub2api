@@ -40,7 +40,7 @@
           <span class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">{{ t('payment.admin.risk.orderID') }}</span>
           <input v-model.number="orderID" type="number" min="1" step="1" class="form-input w-44">
         </label>
-        <label class="min-w-[240px] flex-1">
+        <label class="min-w-[min(100%,15rem)] flex-1">
           <span class="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">{{ t('payment.admin.risk.blockReason') }}</span>
           <input v-model="blockReason" class="form-input w-full" :placeholder="t('payment.admin.risk.blockReasonPlaceholder')">
           <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.risk.reasonByteCount', { count: blockReasonBytes }) }}</span>

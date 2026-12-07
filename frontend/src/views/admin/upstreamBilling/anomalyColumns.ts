@@ -13,6 +13,7 @@ export const anomalyColumns = {
   charged: 'adminUpstreamBilling.site.charged',
   input: 'adminUpstreamBilling.site.input',
   output: 'adminUpstreamBilling.site.output',
+  delivered: 'adminUpstreamBilling.proof.delivered',
   cacheRead: 'adminUpstreamBilling.site.cacheRead',
   cacheWrite: 'adminUpstreamBilling.site.cacheWrite',
   requestId: 'adminUpstreamBilling.anomalies.requestId',
@@ -43,6 +44,7 @@ export function anomalyValue(a: UpstreamBillingAnomaly, key: AnomalyColumn): num
     case 'charged': return a.site_actual_cost
     case 'input': return a.input_tokens
     case 'output': return a.output_tokens
+    case 'delivered': return a.delivered_output_tokens
     case 'cacheRead': return a.cache_read_tokens
     case 'cacheWrite': return a.cache_creation_tokens
     case 'requestId': return a.request_id

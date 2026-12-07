@@ -12,7 +12,7 @@
       <aside v-show="activeTab === 'standard'" class="history-panel" :class="{ 'mobile-open': historyOpen }">
         <div class="flex items-center justify-between">
           <h1 class="text-lg font-semibold">{{ t('playground.title') }}</h1>
-          <button class="text-sm" :class="{ 'lg:hidden': !mobile }" @click="historyOpen = false">{{ t('common.close') }}</button>
+          <button class="text-sm" :class="{ 'history-toggle': !mobile }" @click="historyOpen = false">{{ t('common.close') }}</button>
         </div>
         <button class="btn btn-primary mt-5 w-full" :disabled="busy" @click="newConversation">＋ {{ t('playground.newChat') }}</button>
         <p class="mt-6 text-xs font-medium text-gray-400 dark:text-dark-400">{{ t('playground.history') }}</p>
@@ -47,7 +47,7 @@
           </button>
         </div>
         <header class="studio-toolbar">
-          <button v-if="!mobile && activeTab === 'standard'" class="studio-icon lg:hidden" type="button" :aria-label="t('playground.history')" @click="historyOpen = !historyOpen"><Icon name="menu" size="md" /></button>
+          <button v-if="!mobile && activeTab === 'standard'" class="studio-icon history-toggle" type="button" :aria-label="t('playground.history')" @click="historyOpen = !historyOpen"><Icon name="menu" size="md" /></button>
           <div class="playground-tabs" role="tablist">
             <button class="playground-tab" :class="{ active: activeTab === 'standard' }" role="tab" :aria-selected="activeTab === 'standard'" @click="activeTab = 'standard'">{{ t('playground.standard') }}</button>
             <button class="playground-tab" :class="{ active: activeTab === 'workflow' }" role="tab" :aria-selected="activeTab === 'workflow'" @click="openWorkflowTab">{{ t('playground.workflow') }}</button>
@@ -1633,14 +1633,14 @@ onBeforeUnmount(() => { window.visualViewport?.removeEventListener('resize', upd
 .history-item { display:flex; align-items:center; gap:4px; padding:12px 8px; border-radius:10px; }
 .history-item:hover,.history-item.selected { background:#eaeef5; }
 .retention-note { margin-top:20px; font-size:11px; line-height:1.8; color:#9ca3af; }
-.conversation-panel { position:relative; display:flex; flex:1; min-width:0; flex-direction:column; }
+.conversation-panel { container-type:inline-size; position:relative; display:flex; flex:1; min-width:0; flex-direction:column; }
 .conversation-panel.is-dragging-files { background:#eef2ff; }
 .drag-overlay { position:absolute; z-index:30; inset:12px; display:grid; place-items:center; pointer-events:none; border:2px dashed #6366f1; border-radius:18px; background:#6366f11a; color:#4f46e5; font-size:18px; font-weight:700; animation:playground-drop-in .16s ease-out; }
 .request-status { color:#6366f1; font-size:12px; white-space:nowrap; }
 .standard-playground { display:flex; flex:1; min-height:0; flex-direction:column; overflow:hidden; }
 .studio-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:12px; padding:12px 18px; border-bottom:1px solid #e5e7eb; }
 .toolbar-label { display:block; margin-bottom:4px; color:#9ca3af; font-size:10px; }
-.toolbar-select { max-width:280px; background:transparent; font-size:13px; font-weight:500; outline-offset:3px; }
+.toolbar-select { max-width:min(100%,280px); background:transparent; font-size:13px; font-weight:500; outline-offset:3px; }
 .toolbar-warning { max-width:180px; color:#b45309; font-size:11px; line-height:1.4; }
 .playground-tabs { display:flex; gap:2px; padding:3px; border:1px solid #e5e7eb; border-radius:8px; background:#f8f9fb; }
 .playground-tab { border-radius:5px; padding:5px 8px; color:#6b7280; font-size:12px; }
@@ -1772,6 +1772,14 @@ onBeforeUnmount(() => { window.visualViewport?.removeEventListener('resize', upd
 @keyframes playground-drop-in { from { opacity:0; transform:scale(.98); } to { opacity:1; transform:scale(1); } }
 @keyframes playground-message-in { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:translateY(0); } }
 @media(prefers-reduced-motion:reduce) { .drag-overlay,.request-status,.message-entry { animation:none; } .composer { transition:none; } .composer:focus-within { transform:none; } }
-@media(max-width:1023px) { .history-panel { display:none; } .history-panel.mobile-open { display:flex; position:absolute; inset:0 auto 0 0; width:min(300px,85%); z-index:20; } .history-scrim { display:block; position:absolute; inset:0; z-index:15; background:#11182765; } }
+.studio .history-toggle { display:none; }
+@container app-content (max-width: 56rem) {
+  .studio .history-toggle { display:grid; }
+  .history-panel { display:none; }
+  .history-panel.mobile-open { display:flex; position:absolute; inset:0 auto 0 0; width:min(300px,85%); z-index:20; }
+  .history-scrim { display:block; position:absolute; inset:0; z-index:15; background:#11182765; }
+  .studio-toolbar > label { flex:1 1 8rem; }
+}
+.mobile-studio .history-scrim { display:block; position:absolute; inset:0; z-index:15; background:#11182765; }
 @media(max-width:640px) { .studio:not(.mobile-studio) { height:calc(100dvh - 7rem); min-height:440px; } .studio-toolbar { padding:10px; gap:8px; } .playground-tabs { flex:0 0 auto; white-space:nowrap; } .studio-toolbar > label { flex:1 1 30%; min-width:92px; } .toolbar-select { width:100%; max-width:100%; } .toolbar-warning { flex-basis:100%; max-width:none; } .conversation-scroll { padding:18px 14px; } .composer-area { padding:8px 12px 14px; } .mode-button { padding:6px; } }
 </style>

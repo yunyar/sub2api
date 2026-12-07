@@ -1,6 +1,6 @@
 <template>
   <AppLayout>
-    <div class="mx-auto w-full max-w-6xl space-y-5">
+    <div class="min-w-0 w-full space-y-5">
       <header class="flex flex-wrap items-end justify-between gap-4 border-b border-gray-200 pb-5 dark:border-dark-700">
         <div>
           <h1 class="text-xl font-semibold text-gray-900 dark:text-white">{{ copy.title }}</h1>
@@ -8,7 +8,7 @@
             {{ copy.description }}
           </p>
         </div>
-        <div class="flex gap-2">
+        <div class="flex flex-wrap gap-2">
           <button
             type="button"
             class="btn btn-secondary"
