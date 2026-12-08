@@ -59,8 +59,10 @@ normally:
 - the upstream ends the stream without a terminal event, errors mid-stream, or
   stalls past the data interval timeout; or
 - the client disconnects before any `content_block` event was delivered (for
-  example while waiting for the first token). The gateway then stops reading
-  the upstream instead of draining it for billing.
+  example while waiting for the first token). The gateway keeps reading the
+  upstream to completion (bounded by the drain budget and the stream idle
+  timeout), because relay upstreams finish and bill the request anyway; the real
+  usage is recorded and settled by the disconnect rules.
 
 A client that cancels after receiving content is billed only if the gateway
 wrote a final output-token total and it matches the observed upstream total.
@@ -70,19 +72,27 @@ previous behaviour for the "client gone before content" case only. Waived
 requests are still written to `usage_logs` with `actual_cost = 0` and their
 standard cost, and are recorded in `upstream_billing_anomalies`.
 
-`gateway.failover_max_elapsed_seconds` (default 45, 0 disables) limits
-same-account retries, account switches and backoff in the shared failover loop.
-Anthropic Messages HTTP attempts also use this deadline while waiting for their
-first content event. The stream can continue after content is sent.
+`gateway.failover_max_elapsed_seconds` (default 0 = disabled) only decides
+whether another attempt may start (same-account retry, account switch or
+backoff). It never cancels an attempt that was already sent upstream: relay
+upstreams keep generating and billing after we disconnect, which previously
+produced 504s with no local usage while the upstream still charged.
+
+Requests that were sent upstream but ended before any usage arrived (client
+left and the drain budget ran out, stream idle timeout) are recorded as
+`cut_without_usage` in the anomaly ledger so they can be exported and disputed.
 
 The admin page `/admin/upstream-billing` shows:
 
 - the anomaly ledger: requests the upstream likely metered but downstream was
   not charged, with estimated upstream cost, CSV export and dispute status;
 - daily reconciliation for sub2api-compatible upstreams whose upstream billing
-  probe succeeds: upstream `/v1/usage` daily requests, standard cost, charged
-  amount and observed rate versus local records and the agreed rate. Mismatches
-  and a claimable estimate are flagged; it runs hourly and on demand;
+  probe succeeds. Local accounts sharing the same upstream base URL and API key
+  are merged into one upstream. Every amount uses the upstream billing basis
+  (standard cost × the upstream's daily rate): upstream charged, expected from
+  our usage records, overcharge, and the upstream cost of waived requests.
+  It runs hourly and on demand; the first run after an update recomputes the
+  last 30 days;
 - accounts currently auto-paused.
 
 ## Account auto pause and probe

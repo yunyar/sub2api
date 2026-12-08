@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +46,7 @@ const (
 	UpstreamReconcileStatusPartial   = "in_progress"
 	UpstreamReconcileStatusNoLocal   = "no_local_usage"
 	upstreamReconcileDefaultDays     = 7
+	upstreamReconcileStartupDays     = 30
 	upstreamReconcileMaxDays         = 60
 	upstreamReconcileInterval        = time.Hour
 	upstreamLowBalanceWarningUSD     = 5.0
@@ -50,7 +54,6 @@ const (
 	upstreamReconcileMaxBody         = 4 << 20
 	upstreamReconcileCostToleranceAb = 1.0  // 美元
 	upstreamReconcileCostTolerancePc = 0.02 // 2%
-	upstreamReconcileRateTolerance   = 0.02
 	upstreamReconcileReqTolerancePc  = 0.01
 )
 
@@ -114,28 +117,36 @@ type UpstreamBillingAnomalySummary struct {
 
 // UpstreamBillingReconciliation 对账结果（账号 + 自然日）。
 type UpstreamBillingReconciliation struct {
-	AccountID           int64     `json:"account_id"`
-	AccountName         string    `json:"account_name,omitempty"`
-	UsageDate           string    `json:"usage_date"`
-	UpstreamRequests    int64     `json:"upstream_requests"`
-	UpstreamCost        float64   `json:"upstream_cost"`
-	UpstreamActualCost  float64   `json:"upstream_actual_cost"`
-	UpstreamBalance     *float64  `json:"upstream_balance,omitempty"`
-	LocalRequests       int64     `json:"local_requests"`
-	LocalCost           float64   `json:"local_cost"`
-	LocalWaivedRequests int64     `json:"local_waived_requests"`
-	LocalWaivedCost     float64   `json:"local_waived_cost"`
-	SiteActualCost      *float64  `json:"site_actual_cost,omitempty"`
-	SiteWaivedCost      *float64  `json:"site_waived_cost,omitempty"`
-	AnomalyRequests     int64     `json:"anomaly_requests"`
-	ExpectedRate        *float64  `json:"expected_rate,omitempty"`
-	ObservedRate        *float64  `json:"observed_rate,omitempty"`
-	CostDiff            float64   `json:"cost_diff"`
-	RequestDiff         int64     `json:"request_diff"`
-	OverchargeEstimate  float64   `json:"overcharge_estimate"`
-	Status              string    `json:"status"`
-	Message             string    `json:"message"`
-	CheckedAt           time.Time `json:"checked_at"`
+	AccountID           int64    `json:"account_id"`
+	AccountName         string   `json:"account_name,omitempty"`
+	UsageDate           string   `json:"usage_date"`
+	UpstreamRequests    int64    `json:"upstream_requests"`
+	UpstreamCost        float64  `json:"upstream_cost"`
+	UpstreamActualCost  float64  `json:"upstream_actual_cost"`
+	UpstreamBalance     *float64 `json:"upstream_balance,omitempty"`
+	LocalRequests       int64    `json:"local_requests"`
+	LocalCost           float64  `json:"local_cost"`
+	LocalWaivedRequests int64    `json:"local_waived_requests"`
+	LocalWaivedCost     float64  `json:"local_waived_cost"`
+	SiteActualCost      *float64 `json:"site_actual_cost,omitempty"`
+	SiteWaivedCost      *float64 `json:"site_waived_cost,omitempty"`
+	AnomalyRequests     int64    `json:"anomaly_requests"`
+	ExpectedRate        *float64 `json:"expected_rate,omitempty"`
+	ObservedRate        *float64 `json:"observed_rate,omitempty"`
+	CostDiff            float64  `json:"cost_diff"`
+	RequestDiff         int64    `json:"request_diff"`
+	OverchargeEstimate  float64  `json:"overcharge_estimate"`
+	// 同一个「上游地址 + key」下的全部本地账号；AccountID 是其中 ID 最小的可对账账号。
+	MemberAccountIDs []int64 `json:"member_account_ids"`
+	// 本地已发往上游、但没拿到用量就结束的请求数（cut_without_usage）。
+	CutRequests int64 `json:"cut_requests"`
+	// 以下金额全部是上游计费口径（上游标准成本 × 上游当天实际倍率），便于同口径比较。
+	UpstreamRate       *float64  `json:"upstream_rate,omitempty"`
+	ShouldPay          *float64  `json:"should_pay,omitempty"`
+	WaivedUpstreamCost float64   `json:"waived_upstream_cost"`
+	Status             string    `json:"status"`
+	Message            string    `json:"message"`
+	CheckedAt          time.Time `json:"checked_at"`
 }
 
 // UpstreamBillingReconciliationFilter 对账结果查询条件。
@@ -157,6 +168,7 @@ type UpstreamLocalDailyUsage struct {
 	ChargedWaivedRequests int64
 	SiteActualCost        float64
 	SiteWaivedCost        float64
+	CutRequests           int64
 }
 
 // UpstreamBillingAuditRepository 持久化接口。
@@ -165,8 +177,9 @@ type UpstreamBillingAuditRepository interface {
 	ListAnomalies(ctx context.Context, f UpstreamBillingAnomalyFilter) ([]UpstreamBillingAnomaly, int64, error)
 	SummarizeAnomalies(ctx context.Context, f UpstreamBillingAnomalyFilter) ([]UpstreamBillingAnomalySummary, error)
 	UpdateAnomalyStatus(ctx context.Context, ids []int64, status, note string) (int64, error)
-	LocalDailyUsage(ctx context.Context, accountID int64, start, end time.Time, tz string) ([]UpstreamLocalDailyUsage, error)
+	LocalDailyUsage(ctx context.Context, accountIDs []int64, start, end time.Time, tz string) ([]UpstreamLocalDailyUsage, error)
 	UpsertReconciliation(ctx context.Context, r *UpstreamBillingReconciliation) error
+	DeleteReconciliations(ctx context.Context, accountIDs []int64) error
 	ListReconciliations(ctx context.Context, f UpstreamBillingReconciliationFilter) ([]UpstreamBillingReconciliation, error)
 }
 
@@ -277,10 +290,26 @@ func (s *UpstreamBillingAuditService) ListReconciliations(ctx context.Context, f
 	}
 	names := s.accountNames(ctx)
 	for i := range items {
-		items[i].AccountName = names[items[i].AccountID]
+		items[i].AccountName = groupDisplayName(items[i].AccountID, items[i].MemberAccountIDs, names)
 		finalizeReconciliationDerived(&items[i])
 	}
 	return items, nil
+}
+
+// groupDisplayName 合并后的上游显示为「名称A + 名称B」。
+func groupDisplayName(accountID int64, members []int64, names map[int64]string) string {
+	if len(members) <= 1 {
+		return names[accountID]
+	}
+	parts := make([]string, 0, len(members))
+	for _, id := range members {
+		if n := strings.TrimSpace(names[id]); n != "" {
+			parts = append(parts, n)
+		} else {
+			parts = append(parts, fmt.Sprintf("#%d", id))
+		}
+	}
+	return strings.Join(parts, " + ")
 }
 
 func (s *UpstreamBillingAuditService) accountNames(ctx context.Context) map[int64]string {
@@ -288,7 +317,7 @@ func (s *UpstreamBillingAuditService) accountNames(ctx context.Context) map[int6
 	if s.accountRepo == nil {
 		return out
 	}
-	accounts, err := s.accountRepo.ListActive(ctx)
+	accounts, err := s.accountRepo.ListAllWithFilters(ctx, "", "", "", "", 0, "")
 	if err != nil {
 		return out
 	}
@@ -320,7 +349,8 @@ func (s *UpstreamBillingAuditService) Start() {
 			case <-s.stopCh:
 				return
 			}
-			s.runAll()
+			// 升级后第一次运行重算较长的历史，让合并口径与新算法覆盖旧结果。
+			s.runWithDays(upstreamReconcileStartupDays)
 			ticker := time.NewTicker(upstreamReconcileInterval)
 			defer ticker.Stop()
 			for {
@@ -351,35 +381,107 @@ func (s *UpstreamBillingAuditService) Stop() {
 }
 
 func (s *UpstreamBillingAuditService) runAll() {
+	s.runWithDays(3)
+}
+
+func (s *UpstreamBillingAuditService) runWithDays(days int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
-	if _, err := s.ReconcileAll(ctx, 3); err != nil {
+	if _, err := s.ReconcileAll(ctx, days); err != nil {
 		slog.Warn("upstream_billing_reconcile_all_failed", "error", err)
 	}
 }
 
-// ReconcileAll 对所有可对账账号执行对账，返回成功处理的账号数。
+// ReconcileAll 对所有可对账的上游执行对账，返回成功处理的上游数。
+// 共用同一个「上游地址 + key」的本地账号合并为一个上游一起对账。
 func (s *UpstreamBillingAuditService) ReconcileAll(ctx context.Context, days int) (int, error) {
-	if s.accountRepo == nil {
-		return 0, errors.New("account repository unavailable")
-	}
-	accounts, err := s.accountRepo.ListActive(ctx)
+	groups, err := s.upstreamGroups(ctx)
 	if err != nil {
 		return 0, err
 	}
 	done := 0
-	for i := range accounts {
-		acc := &accounts[i]
-		if !upstreamReconcileEligible(acc) {
-			continue
-		}
-		if _, err := s.ReconcileAccount(ctx, acc.ID, days); err != nil {
-			slog.Info("upstream_billing_reconcile_account_skipped", "account_id", acc.ID, "error", err)
+	for _, g := range groups {
+		if _, err := s.reconcileGroup(ctx, g, days); err != nil {
+			slog.Info("upstream_billing_reconcile_account_skipped", "account_id", g.canonical.ID, "members", g.memberIDs(), "error", err)
 			continue
 		}
 		done++
 	}
 	return done, nil
+}
+
+// upstreamAccountGroup 共用同一上游凭据的本地账号。
+type upstreamAccountGroup struct {
+	canonical *Account
+	members   []*Account
+}
+
+func (g upstreamAccountGroup) memberIDs() []int64 {
+	ids := make([]int64, 0, len(g.members))
+	for _, m := range g.members {
+		ids = append(ids, m.ID)
+	}
+	return ids
+}
+
+// upstreamCredentialKey 规范化的「上游地址 + key」；key 只以哈希参与比较。
+func upstreamCredentialKey(acc *Account) string {
+	if acc == nil {
+		return ""
+	}
+	apiKey := strings.TrimSpace(acc.GetCredential("api_key"))
+	base := strings.TrimRight(strings.ToLower(strings.TrimSpace(acc.GetCredential("base_url"))), "/")
+	if apiKey == "" || base == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(apiKey))
+	return base + "|" + hex.EncodeToString(sum[:])
+}
+
+// groupUpstreamAccounts 按上游凭据分组；只保留至少有一个成员可对账的组。
+func groupUpstreamAccounts(accounts []Account) []upstreamAccountGroup {
+	byKey := map[string]*upstreamAccountGroup{}
+	order := []string{}
+	for i := range accounts {
+		acc := &accounts[i]
+		key := upstreamCredentialKey(acc)
+		if key == "" {
+			continue
+		}
+		g, ok := byKey[key]
+		if !ok {
+			g = &upstreamAccountGroup{}
+			byKey[key] = g
+			order = append(order, key)
+		}
+		g.members = append(g.members, acc)
+		if upstreamReconcileEligible(acc) && (g.canonical == nil || acc.ID < g.canonical.ID) {
+			g.canonical = acc
+		}
+	}
+	out := make([]upstreamAccountGroup, 0, len(order))
+	for _, key := range order {
+		g := byKey[key]
+		if g.canonical == nil {
+			continue
+		}
+		sort.Slice(g.members, func(i, j int) bool { return g.members[i].ID < g.members[j].ID })
+		out = append(out, *g)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].canonical.ID < out[j].canonical.ID })
+	return out
+}
+
+func (s *UpstreamBillingAuditService) upstreamGroups(ctx context.Context) ([]upstreamAccountGroup, error) {
+	if s.accountRepo == nil {
+		return nil, errors.New("account repository unavailable")
+	}
+	// 包含停用账号：它们的历史用量仍属于同一上游账单。
+	accounts, err := s.accountRepo.ListAllWithFilters(ctx, "", "", "", "", 0, "")
+	if err != nil {
+		return nil, err
+	}
+	return groupUpstreamAccounts(accounts), nil
 }
 
 // upstreamReconcileEligible 只对已确认是 sub2api 兼容上游（计费探测成功）的 API Key 账号对账，
@@ -431,8 +533,23 @@ type upstreamUsageReply struct {
 	} `json:"daily_usage"`
 }
 
-// ReconcileAccount 对单个账号最近 days 天对账并写入结果。
+// ReconcileAccount 对账号所在的上游（同一「上游地址 + key」的全部账号）最近 days 天对账并写入结果。
 func (s *UpstreamBillingAuditService) ReconcileAccount(ctx context.Context, accountID int64, days int) ([]UpstreamBillingReconciliation, error) {
+	groups, err := s.upstreamGroups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range groups {
+		for _, m := range g.members {
+			if m.ID == accountID {
+				return s.reconcileGroup(ctx, g, days)
+			}
+		}
+	}
+	return nil, errors.New("account upstream does not expose sub2api billing endpoints (upstream billing probe must succeed first)")
+}
+
+func (s *UpstreamBillingAuditService) reconcileGroup(ctx context.Context, g upstreamAccountGroup, days int) ([]UpstreamBillingReconciliation, error) {
 	if days <= 0 {
 		days = upstreamReconcileDefaultDays
 	}
@@ -442,13 +559,9 @@ func (s *UpstreamBillingAuditService) ReconcileAccount(ctx context.Context, acco
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
 
-	account, err := s.accountRepo.GetByID(ctx, accountID)
-	if err != nil || account == nil {
-		return nil, fmt.Errorf("account %d not found", accountID)
-	}
-	if !upstreamReconcileEligible(account) {
-		return nil, errors.New("account upstream does not expose sub2api billing endpoints (upstream billing probe must succeed first)")
-	}
+	account := g.canonical
+	accountID := account.ID
+	memberIDs := g.memberIDs()
 	reply, err := s.fetchUpstreamUsage(ctx, account, days)
 	if err != nil {
 		return nil, err
@@ -461,7 +574,7 @@ func (s *UpstreamBillingAuditService) ReconcileAccount(ctx context.Context, acco
 	today := now.Format("2006-01-02")
 	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, -(days - 1))
 	end := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, 1)
-	local, err := s.repo.LocalDailyUsage(ctx, accountID, start, end, s.timezone)
+	local, err := s.repo.LocalDailyUsage(ctx, memberIDs, start, end, s.timezone)
 	if err != nil {
 		return nil, err
 	}
@@ -489,6 +602,18 @@ func (s *UpstreamBillingAuditService) ReconcileAccount(ctx context.Context, acco
 		}
 	}
 	expectedRate := upstreamExpectedRate(account)
+	// 合并后其他成员不再单独出结果，删掉它们旧的（重复计算的）对账行。
+	if len(memberIDs) > 1 {
+		others := make([]int64, 0, len(memberIDs)-1)
+		for _, id := range memberIDs {
+			if id != accountID {
+				others = append(others, id)
+			}
+		}
+		if err := s.repo.DeleteReconciliations(ctx, others); err != nil {
+			return nil, err
+		}
+	}
 
 	out := make([]UpstreamBillingReconciliation, 0, len(reply.DailyUsage))
 	for _, d := range reply.DailyUsage {
@@ -501,6 +626,7 @@ func (s *UpstreamBillingAuditService) ReconcileAccount(ctx context.Context, acco
 		l := localByDate[d.Date]
 		r := UpstreamBillingReconciliation{
 			AccountID:           accountID,
+			MemberAccountIDs:    memberIDs,
 			UsageDate:           d.Date,
 			UpstreamRequests:    d.Requests,
 			UpstreamCost:        d.Cost,
@@ -512,6 +638,7 @@ func (s *UpstreamBillingAuditService) ReconcileAccount(ctx context.Context, acco
 			SiteActualCost:      &l.SiteActualCost,
 			SiteWaivedCost:      &l.SiteWaivedCost,
 			AnomalyRequests:     l.AnomalyRequests,
+			CutRequests:         l.CutRequests,
 			ExpectedRate:        expectedRate,
 			CheckedAt:           s.now(),
 		}
@@ -527,63 +654,68 @@ func (s *UpstreamBillingAuditService) ReconcileAccount(ctx context.Context, acco
 			return nil, err
 		}
 		finalizeReconciliationDerived(&r)
-		r.AccountName = account.Name
+		r.AccountName = groupDisplayName(accountID, memberIDs, s.accountNames(ctx))
 		out = append(out, r)
 	}
 	return out, nil
 }
 
+// reconciliationRate 上游当天的实际倍率（上游实扣 / 上游标准成本）。上游没有标准成本时退回探测到的倍率。
+// 上游倍率与本地约定一致，所有金额都换算到这一个口径上比较，不再混用用户侧售价。
+func reconciliationRate(r *UpstreamBillingReconciliation) float64 {
+	if r.ObservedRate != nil && *r.ObservedRate > 0 {
+		return *r.ObservedRate
+	}
+	if r.ExpectedRate != nil && *r.ExpectedRate > 0 {
+		return *r.ExpectedRate
+	}
+	return 1
+}
+
 func finalizeReconciliationDerived(r *UpstreamBillingReconciliation) {
-	r.CostDiff = round6(r.UpstreamCost - r.LocalCost)
+	rate := reconciliationRate(r)
+	shouldPay := round6(r.LocalCost * rate)
+	r.UpstreamRate = &rate
+	r.ShouldPay = &shouldPay
+	r.CostDiff = round6(r.UpstreamActualCost - shouldPay)
 	r.RequestDiff = r.UpstreamRequests - r.LocalRequests
-	over := 0.0
-	if r.CostDiff > 0 && r.ObservedRate != nil {
-		over += r.CostDiff * *r.ObservedRate
-	}
-	if r.ExpectedRate != nil && r.ObservedRate != nil && *r.ObservedRate > *r.ExpectedRate {
-		over += (*r.ObservedRate - *r.ExpectedRate) * math.Min(r.UpstreamCost, r.LocalCost)
-	}
-	// 本地免扣、但上游已计量的请求成本（按上游实际倍率折算）也是可向上游申诉的金额。
-	if r.LocalWaivedCost > 0 && r.ObservedRate != nil {
-		over += r.LocalWaivedCost * *r.ObservedRate
-	}
-	r.OverchargeEstimate = round6(over)
+	// 上游多扣：上游实扣中没有对应本地用量记录的部分（同一口径）。
+	r.OverchargeEstimate = round6(math.Max(0, r.CostDiff))
+	// 免扣请求：本地有用量记录、已计入应扣，上游照常收费，只是没有向用户收取。
+	r.WaivedUpstreamCost = round6(r.LocalWaivedCost * rate)
 }
 
 func round6(v float64) float64 { return math.Round(v*1e6) / 1e6 }
 
-// evaluateReconciliation 判定对账状态。今天的数据仍在累计，只提示不告警。
+// evaluateReconciliation 判定对账状态。今天的数据仍在累计，只提示不告警。所有金额都是上游计费口径。
 func evaluateReconciliation(r *UpstreamBillingReconciliation, isToday bool) (string, string) {
 	if isToday {
 		return UpstreamReconcileStatusPartial, "当日数据仍在累计，次日再判定"
 	}
+	rate := reconciliationRate(r)
 	if r.LocalRequests == 0 && r.UpstreamRequests > 0 {
-		return UpstreamReconcileStatusNoLocal, fmt.Sprintf("上游记录 %d 次请求 / 成本 %.4f，本地无任何记录", r.UpstreamRequests, r.UpstreamCost)
+		return UpstreamReconcileStatusNoLocal, fmt.Sprintf("上游记录 %d 次请求、实扣 %.2f，本地没有任何记录", r.UpstreamRequests, r.UpstreamActualCost)
 	}
 	var issues []string
 	status := UpstreamReconcileStatusOK
-	costDiff := r.UpstreamCost - r.LocalCost
-	tolerance := math.Max(upstreamReconcileCostToleranceAb, r.LocalCost*upstreamReconcileCostTolerancePc)
-	if costDiff > tolerance {
+	shouldPay := r.LocalCost * rate
+	over := r.UpstreamActualCost - shouldPay
+	tolerance := math.Max(upstreamReconcileCostToleranceAb, shouldPay*upstreamReconcileCostTolerancePc)
+	if over > tolerance {
 		status = UpstreamReconcileStatusMismatch
-		issues = append(issues, fmt.Sprintf("上游标准成本比本地多 %.4f (%.2f%%)", costDiff, pct(costDiff, r.LocalCost)))
+		issues = append(issues, fmt.Sprintf("上游多扣 %.2f（%.2f%%）", over, pct(over, shouldPay)))
 	}
 	reqDiff := r.UpstreamRequests - r.LocalRequests
 	if float64(reqDiff) > math.Max(5, float64(r.LocalRequests)*upstreamReconcileReqTolerancePc) {
 		status = UpstreamReconcileStatusMismatch
-		issues = append(issues, fmt.Sprintf("上游请求数比本地多 %d", reqDiff))
-	}
-	if r.ExpectedRate != nil && r.ObservedRate != nil && *r.ObservedRate-*r.ExpectedRate > upstreamReconcileRateTolerance {
-		if status == UpstreamReconcileStatusOK {
-			status = UpstreamReconcileStatusRate
+		if r.CutRequests > 0 {
+			issues = append(issues, fmt.Sprintf("上游多 %d 次请求没有本地用量记录，其中 %d 次是我方已发出、未拿到用量就结束的请求", reqDiff, r.CutRequests))
+		} else {
+			issues = append(issues, fmt.Sprintf("上游多 %d 次请求没有本地用量记录", reqDiff))
 		}
-		issues = append(issues, fmt.Sprintf("上游实际倍率 %.4f 高于约定倍率 %.4f", *r.ObservedRate, *r.ExpectedRate))
 	}
 	if r.LocalWaivedRequests > 0 {
-		issues = append(issues, fmt.Sprintf("含 %d 笔本地免扣请求（标准成本 %.4f），上游仍计费，可申诉", r.LocalWaivedRequests, r.LocalWaivedCost))
-	}
-	if r.AnomalyRequests > r.LocalWaivedRequests {
-		issues = append(issues, fmt.Sprintf("另有 %d 笔上游错误事件请求未进入本地用量", r.AnomalyRequests-r.LocalWaivedRequests))
+		issues = append(issues, fmt.Sprintf("含 %d 笔免扣请求，上游已收 %.2f（已计入应扣，未向用户收取）", r.LocalWaivedRequests, r.LocalWaivedCost*rate))
 	}
 	if len(issues) == 0 {
 		return status, "一致"

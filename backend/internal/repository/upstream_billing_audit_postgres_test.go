@@ -94,7 +94,7 @@ func TestUpstreamBillingAuditRepositoryWithPostgres(t *testing.T) {
 
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, loc)
 	end := time.Date(2026, 12, 4, 0, 0, 0, 0, loc)
-	daily, err := repo.LocalDailyUsage(ctx, 170, start, end, "Asia/Shanghai")
+	daily, err := repo.LocalDailyUsage(ctx, []int64{170}, start, end, "Asia/Shanghai")
 	require.NoError(t, err)
 	require.Len(t, daily, 1)
 	require.Equal(t, "2026-12-02", daily[0].UsageDate)
@@ -107,10 +107,24 @@ func TestUpstreamBillingAuditRepositoryWithPostgres(t *testing.T) {
 		CreatedAt: day.Add(2 * time.Hour), AccountID: 170, RequestID: "client:new-timed-charge",
 		Kind: "disconnect_timing_verified", EstimatedUpstreamCost: &est, Status: service.UpstreamAnomalyStatusResolved,
 	}))
-	daily, err = repo.LocalDailyUsage(ctx, 170, start, end, "Asia/Shanghai")
+	daily, err = repo.LocalDailyUsage(ctx, []int64{170}, start, end, "Asia/Shanghai")
 	require.NoError(t, err)
 	require.EqualValues(t, 1, daily[0].WaivedRequests)
 	require.InDelta(t, 53.27, daily[0].SiteWaivedCost, 1e-6)
+	// 我方已发出、未拿到用量就结束的请求单独计数，且不算作免扣请求；同一上游的其他账号一起汇总。
+	require.NoError(t, repo.InsertAnomaly(ctx, &service.UpstreamBillingAnomaly{
+		CreatedAt: day.Add(3 * time.Hour), AccountID: 171, RequestID: "client:cut-1",
+		Kind: service.UpstreamAnomalyCutWithoutUsage, Status: service.UpstreamAnomalyStatusOpen,
+	}))
+	grouped, err := repo.LocalDailyUsage(ctx, []int64{170, 171}, start, end, "Asia/Shanghai")
+	require.NoError(t, err)
+	require.Len(t, grouped, 1)
+	require.EqualValues(t, 1, grouped[0].CutRequests)
+	require.EqualValues(t, 1, grouped[0].WaivedRequests)
+	require.EqualValues(t, 2, grouped[0].AnomalyRequests)
+	single, err := repo.LocalDailyUsage(ctx, []int64{170}, start, end, "Asia/Shanghai")
+	require.NoError(t, err)
+	require.EqualValues(t, 0, single[0].CutRequests)
 	historical, _, err := repo.ListAnomalies(ctx, service.UpstreamBillingAnomalyFilter{RequestID: "client:a", Page: 1, PageSize: 1})
 	require.NoError(t, err)
 	require.Len(t, historical, 1)
@@ -123,7 +137,16 @@ func TestUpstreamBillingAuditRepositoryWithPostgres(t *testing.T) {
 		UpstreamBalance: &bal, LocalRequests: 12307, LocalCost: 2628.85, ObservedRate: &rate, ExpectedRate: &expected,
 		Status: service.UpstreamReconcileStatusRate, Message: "rate", CheckedAt: time.Now(),
 	}
+	rec.MemberAccountIDs = []int64{170, 171}
+	rec.CutRequests = 7
 	require.NoError(t, repo.UpsertReconciliation(ctx, rec))
+	stale := &service.UpstreamBillingReconciliation{AccountID: 171, UsageDate: "2026-12-02", Status: service.UpstreamReconcileStatusNoLocal, CheckedAt: time.Now()}
+	require.NoError(t, repo.UpsertReconciliation(ctx, stale))
+	require.NoError(t, repo.DeleteReconciliations(ctx, []int64{171}))
+	merged := int64(171)
+	gone, err := repo.ListReconciliations(ctx, service.UpstreamBillingReconciliationFilter{AccountID: &merged})
+	require.NoError(t, err)
+	require.Empty(t, gone)
 	rec.UpstreamBalance = nil
 	rec.Status = service.UpstreamReconcileStatusMismatch
 	siteCharge, siteWaiver := 12.5, 53.27
@@ -138,4 +161,6 @@ func TestUpstreamBillingAuditRepositoryWithPostgres(t *testing.T) {
 	require.InDelta(t, bal, *recs[0].UpstreamBalance, 1e-6)
 	require.InDelta(t, siteCharge, *recs[0].SiteActualCost, 1e-6)
 	require.InDelta(t, siteWaiver, *recs[0].SiteWaivedCost, 1e-6)
+	require.Equal(t, []int64{170, 171}, recs[0].MemberAccountIDs)
+	require.EqualValues(t, 7, recs[0].CutRequests)
 }

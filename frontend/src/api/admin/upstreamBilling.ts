@@ -73,6 +73,14 @@ export interface UpstreamBillingReconciliation {
   cost_diff: number
   request_diff: number
   overcharge_estimate: number
+  /** 同一「上游地址 + key」下合并对账的本地账号 */
+  member_account_ids?: number[]
+  /** 我方已发往上游、没拿到用量就结束的请求数 */
+  cut_requests?: number
+  /** 以下为上游计费口径（上游标准成本 × 上游当天实际倍率） */
+  upstream_rate?: number
+  should_pay?: number
+  waived_upstream_cost?: number
   status: string
   message: string
   checked_at: string

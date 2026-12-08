@@ -9,16 +9,15 @@ export default {
       pricing: 'Usage record #{id} · Costs before multiplier and waiver', multiplier: 'Site rate multiplier',
       search: 'Site or upstream request ID', delivered: 'Output tokens confirmed written by gateway',
       source: 'Metering comes from gateway records. Charges come from matched site usage records. A dash means evidence is unavailable. Gateway writes and client receipt are verified separately.',
-      lifetime: 'Lifetime waivers', lifetimeHint: 'Since the first recorded waiver', selectMatching: 'Select all {count} matching records'
+      selectMatching: 'Select all {count} matching records'
     },
     views: { accounts: 'Daily accounts', anomalies: 'Request anomalies' },
     loadFailed: 'Could not load data. Refresh to try again.',
     title: 'Upstream Billing Audit',
     site: {
-      variance: 'Estimated variance at site rates', varianceBasis: 'Daily variance is estimated by applying the upstream charge variance percentage to site charges before waivers. The percentage compares upstream charges with local standard cost at the agreed upstream rate.',
-      gross: 'Site charge before waivers', waived: 'Site amount waived', charged: 'Site billed amount',
+      gross: 'Site charge before waivers (customer side)', waived: 'Site amount waived (customer side)', charged: 'Site billed amount (customer side)',
       input: 'Input tokens', output: 'Metered output tokens', cacheRead: 'Cache read', cacheWrite: 'Cache write',
-      detail: 'Error detail', upstreamVariance: 'Upstream charge variance (%)', refresh: 'Re-check to retrieve site amounts'
+      detail: 'Error detail'
     },
     description: 'Check what each upstream actually charged us and whether it should have. Failed requests are already free for users; if the upstream still billed them, export the details to claim a refund.',
     range: {
@@ -31,9 +30,12 @@ export default {
     neverChecked: 'Not checked yet',
     runDone: 'Checked {count} upstream account(s)',
     stats: {
-      closedDays: 'Completed days only',
-      waived: 'Waived for users',
-      waivedHint: 'From recorded billing waivers',
+      overcharge: 'Upstream overcharge',
+      overchargeHint: 'On flagged days, upstream charges above what our records expect (completed days)',
+      waived: 'Upstream cost of waived requests',
+      waivedHint: '{count} request(s) the upstream billed and we did not charge users for',
+      cut: 'Sent but no usage received',
+      cutHint: 'Completed-day requests sent upstream that ended before any usage arrived; the upstream may still bill them',
       attention: 'Upstreams needing attention',
       attentionHint: '{total} upstream account(s) in total',
       paused: 'Auto-paused',
@@ -46,27 +48,26 @@ export default {
       emptyHint: 'Only upstreams that are sub2api instances (upstream billing probe OK) can be checked automatically. Try "Check now".',
       balance: 'Upstream balance',
       charged: 'Upstream charged',
-      shouldPay: 'Local estimate',
-      diff: 'Estimated difference',
+      shouldPay: 'Expected from our records',
+      overcharge: 'Upstream overcharge',
+      waived: 'Waived requests (billed upstream)',
+      requestCount: '{count} request(s)',
+      merged: '{count} accounts share this upstream key and are reconciled together',
+      basis: 'All amounts use the upstream billing basis: charged comes from the upstream bill; expected = our usage records × the upstream rate; overcharge = the difference.',
+      extraNote: 'The upstream recorded {count} more request(s) than we did. In the same period {cut} request(s) were sent upstream but ended before any usage arrived; export them from Request anomalies to review.',
       requests: 'Requests',
       upstream: 'Upstream',
       ours: 'Ours',
-      rate: 'Billing rate',
-      actual: 'Actual',
-      agreed: 'Agreed',
-      unknown: 'Unknown',
       days: 'Daily status',
       showDetail: 'Show daily details',
       hideDetail: 'Hide details',
       recheck: 'Re-check',
       date: 'Date',
-      conclusion: 'Result',
-      waivedNote: '{count} request(s) with recorded customer waivers'
+      conclusion: 'Result'
     },
     verdict: {
       ok: 'No significant difference found',
-      mismatch: 'Difference to review',
-      rate: 'Rate mismatch',
+      mismatch: 'Overcharge to review',
       partial: 'Today in progress',
       noLocal: 'No local records',
       noData: 'No data'
@@ -84,7 +85,7 @@ export default {
       filterUser: 'Apply filter',
       what: 'What happened',
       usage: 'Upstream usage',
-      upstreamCost: 'Upstream may charge',
+      upstreamCost: 'Upstream cost (upstream basis)',
       waived: 'Waived for user',
       status: 'Status',
       copy: 'Copy request IDs',
@@ -130,6 +131,7 @@ export default {
         waived_unverified_usage: 'Disconnected mid-response, output usage unverified',
         waived_verified_usage: 'Disconnected mid-response',
         upstream_error_event: 'Request failed',
+        cut_without_usage: 'Request not completed',
         other: 'Request anomaly'
       }
     },
@@ -153,7 +155,8 @@ export default {
       waived_verified_usage: 'Client disconnected; verified usage was waived',
       waived_upstream_incomplete: 'Upstream dropped mid-stream; user did not get a full reply',
       waived_client_gone: 'Downstream connection closed before the gateway wrote content',
-      upstream_error_event: 'Upstream returned an error (e.g. out of balance)'
+      upstream_error_event: 'Upstream returned an error (e.g. out of balance)',
+      cut_without_usage: 'Sent upstream, ended before any usage arrived (upstream may still bill)'
     },
     usage: {
       cacheWrite: 'cache write {n}',
@@ -171,8 +174,8 @@ export default {
     },
     help: {
       title: 'Where do these numbers come from?',
-      line1: '"Upstream charged" comes from the upstream sub2api /v1/usage daily bill; "Expected" = our recorded standard cost × the agreed rate.',
-      line2: 'A day is flagged when the upstream charged clearly more than expected, counted more requests than we did, or used a higher rate than agreed. Today is only judged tomorrow.',
+      line1: '"Upstream charged" comes from the upstream sub2api /v1/usage daily bill; "Expected" = our recorded standard cost × the upstream rate.',
+      line2: 'A day is flagged when the upstream charged clearly more than expected or counted more requests than we did. Accounts sharing an upstream key are reconciled together. Today is only judged tomorrow.',
       line3: 'When a request fails (upstream dropped, user left before any content, upstream error) users are not charged and the request is listed here so you can export it to the upstream.'
     }
   }

@@ -2563,7 +2563,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.max_account_switches", 10)
 	viper.SetDefault("gateway.max_account_switches_gemini", 3)
 	viper.SetDefault("gateway.max_same_account_retries_gemini", 4)
-	viper.SetDefault("gateway.failover_max_elapsed_seconds", 45)
+	viper.SetDefault("gateway.failover_max_elapsed_seconds", 0)
 	viper.SetDefault("gateway.bill_incomplete_stream_without_content", false)
 	viper.SetDefault("gateway.force_codex_cli", false)
 	viper.SetDefault("gateway.disable_codex_identity_enforcement", false)

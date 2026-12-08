@@ -110,6 +110,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 			input.Body = input.Parsed.Body.Bytes()
 		}
 
+		markUpstreamDispatched(c)
 		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
 		if err != nil {
 			if resp != nil && resp.Body != nil {
@@ -536,14 +537,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	pendingTimedContent := false
 	clientModel := compositeClientModel(ctx, "")
 
+	// 客户端在收到内容前离开时也继续读完上游（受 drain 预算与数据间隔超时约束）：
+	// 中转上游不会因为我们断开而停止计费，读完才能拿到真实用量写入账单与台账。
 	for {
-		if clientDisconnected && !contentDelivered && (timing != nil || s.waiveDisconnectBeforeContent(ctx)) {
-			if upstreamErrorEvent != nil {
-				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, upstreamErrorEvent
-			}
-			logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Client disconnected before any content was delivered, stop draining upstream: account=%d", account.ID)
-			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: true}, errClientGoneBeforeContent
-		}
 		select {
 		case ev, ok := <-events:
 			if ok {

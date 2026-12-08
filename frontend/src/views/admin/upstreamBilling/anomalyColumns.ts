@@ -8,6 +8,7 @@ export const anomalyColumns = {
   userId: 'adminUpstreamBilling.anomalies.userId',
   model: 'usage.model',
   reason: 'adminUpstreamBilling.anomalies.what',
+  upstreamCost: 'adminUpstreamBilling.anomalies.upstreamCost',
   gross: 'adminUpstreamBilling.site.gross',
   waived: 'adminUpstreamBilling.site.waived',
   charged: 'adminUpstreamBilling.site.charged',
@@ -24,15 +25,21 @@ export const anomalyColumns = {
 
 export type AnomalyColumn = keyof typeof anomalyColumns
 export const allAnomalyColumns = Object.keys(anomalyColumns) as AnomalyColumn[]
-export const defaultColumns: AnomalyColumn[] = ['status', 'time', 'model', 'reason', 'gross', 'waived', 'charged']
-export const moneyColumns: AnomalyColumn[] = ['gross', 'waived', 'charged']
+export const defaultColumns: AnomalyColumn[] = ['status', 'time', 'account', 'model', 'reason', 'upstreamCost', 'requestId']
+export const moneyColumns: AnomalyColumn[] = ['upstreamCost', 'gross', 'waived', 'charged']
 export function visibleAnomalyColumns(saved: unknown): AnomalyColumn[] {
   const valid = allAnomalyColumns.filter(key => Array.isArray(saved) && saved.includes(key))
   return valid.length ? valid : [...defaultColumns]
 }
 
-export function anomalyValue(a: UpstreamBillingAnomaly, key: AnomalyColumn): number | string | null | undefined {
+/**
+ * upstreamRate: 该请求所属上游的倍率；estimated_upstream_cost 是标准成本，
+ * 乘上游倍率后与「上游多扣」同口径。
+ */
+export function anomalyValue(a: UpstreamBillingAnomaly, key: AnomalyColumn, upstreamRate?: number | null): number | string | null | undefined {
   switch (key) {
+    case 'upstreamCost':
+      return a.estimated_upstream_cost == null ? null : a.estimated_upstream_cost * (upstreamRate ?? 1)
     case 'status': return a.status
     case 'time': return a.created_at
     case 'account': return a.account_name || `#${a.account_id}`

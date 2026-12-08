@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -191,31 +192,27 @@ type waiverErr string
 
 func (e waiverErr) Error() string { return string(e) }
 
-// 客户端在首包前就断开：标准路径必须立即停止读取上游，并返回免扣原因。
-func TestHandleStreamingResponse_ClientGoneBeforeContentStopsDraining(t *testing.T) {
+// 客户端在首包前就断开：网关继续把上游读完（中转上游不会因此停止计费），
+// 拿到真实用量，由结算规则决定是否向下游免扣。
+func TestHandleStreamingResponse_ClientGoneBeforeContentKeepsDraining(t *testing.T) {
 	c := newBillingWaiverTestContext(t, true)
 	svc := &GatewayService{
 		cfg:              &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
 		rateLimitService: &RateLimitService{},
 	}
-	pr, pw := io.Pipe()
-	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: pr}
-	go func() {
-		_, _ = pw.Write([]byte("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"cache_creation_input_tokens\":900000}}}\n\n"))
-		// 上游继续生成很久；网关不应等待。
-		time.Sleep(2 * time.Second)
-		_ = pw.Close()
-	}()
-	start := time.Now()
+	body := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"cache_creation_input_tokens\":900000}}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n" +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":321}}\n\n" +
+		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}
 	result, err := svc.handleStreamingResponse(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "m", "m", false)
-	_ = pr.Close()
-	require.Error(t, err)
-	require.ErrorIs(t, err, errClientGoneBeforeContent)
-	require.Less(t, time.Since(start), 1500*time.Millisecond)
+	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.True(t, result.clientDisconnect)
 	require.False(t, result.contentDelivered)
-	require.Equal(t, StreamBillingWaiveClientGoneBeforeContent, incompleteStreamWaiveReason(result))
+	require.Equal(t, 900000, result.usage.CacheCreationInputTokens)
+	require.Equal(t, 321, result.usage.OutputTokens, "上游完整生成的输出必须被记录，才能和上游账单对上")
+	require.Equal(t, StreamBillingWaiveClientGoneBeforeContent, completedStreamWaiveReason(result))
 }
 
 // 没有 event: 行、只有 data 的错误事件也必须识别为上游错误事件。
@@ -494,26 +491,126 @@ func TestAutoPauseConfigParsing(t *testing.T) {
 // ---- 上游对账判定 ----
 
 func TestEvaluateReconciliation(t *testing.T) {
+	// 12-07 账号 166 的真实数据：上游实扣比按本地记录应扣多出约 626，且上游多 2439 次请求。
 	rate := 0.8
-	expected := 0.7
-	r := &UpstreamBillingReconciliation{UpstreamRequests: 12303, LocalRequests: 12307, UpstreamCost: 2659.97, LocalCost: 2628.85, UpstreamActualCost: 1942.69, ObservedRate: &rate, ExpectedRate: &expected}
+	r := &UpstreamBillingReconciliation{UpstreamRequests: 158037, LocalRequests: 155598, UpstreamCost: 13126.03, LocalCost: 12342.85,
+		UpstreamActualCost: 10500.83, ObservedRate: &rate, LocalWaivedRequests: 323, LocalWaivedCost: 111.51, CutRequests: 2100}
 	status, msg := evaluateReconciliation(r, false)
-	require.Equal(t, UpstreamReconcileStatusRate, status)
-	require.Contains(t, msg, "倍率")
+	require.Equal(t, UpstreamReconcileStatusMismatch, status)
+	require.Contains(t, msg, "上游多扣 626.55")
+	require.Contains(t, msg, "上游多 2439 次请求")
+	require.Contains(t, msg, "其中 2100 次")
+	require.Contains(t, msg, "上游已收 89.21")
+	finalizeReconciliationDerived(r)
+	require.InDelta(t, 9874.28, *r.ShouldPay, 1e-6)
+	require.InDelta(t, 626.55, r.OverchargeEstimate, 1e-6)
+	require.InDelta(t, 89.208, r.WaivedUpstreamCost, 1e-6)
+	require.EqualValues(t, 2439, r.RequestDiff)
 
-	ok := &UpstreamBillingReconciliation{UpstreamRequests: 100, LocalRequests: 100, UpstreamCost: 100, LocalCost: 99.5}
-	status, _ = evaluateReconciliation(ok, false)
+	// 上游倍率与本地一致：不再单独判「倍率不符」，同口径无差额即一致。
+	expected := 0.7
+	same := &UpstreamBillingReconciliation{UpstreamRequests: 100, LocalRequests: 100, UpstreamCost: 100, LocalCost: 99.5, UpstreamActualCost: 73, ExpectedRate: &expected}
+	same.ObservedRate = ptrFloat(0.73)
+	status, _ = evaluateReconciliation(same, false)
 	require.Equal(t, UpstreamReconcileStatusOK, status)
 
-	over := &UpstreamBillingReconciliation{UpstreamRequests: 200, LocalRequests: 100, UpstreamCost: 150, LocalCost: 100}
+	over := &UpstreamBillingReconciliation{UpstreamRequests: 200, LocalRequests: 100, UpstreamCost: 150, LocalCost: 100, UpstreamActualCost: 150}
 	status, msg = evaluateReconciliation(over, false)
 	require.Equal(t, UpstreamReconcileStatusMismatch, status)
-	require.Contains(t, msg, "请求数")
+	require.Contains(t, msg, "上游多 100 次请求没有本地用量记录")
 
 	status, _ = evaluateReconciliation(over, true)
 	require.Equal(t, UpstreamReconcileStatusPartial, status)
 
-	r2 := &UpstreamBillingReconciliation{UpstreamCost: 150, LocalCost: 100, LocalWaivedCost: 10, ObservedRate: &rate}
-	finalizeReconciliationDerived(r2)
-	require.InDelta(t, 50*0.8+10*0.8, r2.OverchargeEstimate, 1e-6)
+	// 上游少扣不算多扣。
+	under := &UpstreamBillingReconciliation{UpstreamCost: 90, LocalCost: 100, UpstreamActualCost: 72, ObservedRate: &rate}
+	finalizeReconciliationDerived(under)
+	require.Zero(t, under.OverchargeEstimate)
+	require.InDelta(t, -8, under.CostDiff, 1e-6)
+}
+
+func TestGroupUpstreamAccountsBySameCredential(t *testing.T) {
+	probeOK := map[string]any{"upstream_billing_probe": map[string]any{"status": "ok", "data": map[string]any{"effective_rate_multiplier": 0.7}}}
+	acc := func(id int64, base, key string, extra map[string]any) Account {
+		return Account{ID: id, Status: StatusActive, Credentials: map[string]any{"base_url": base, "api_key": key}, Extra: extra}
+	}
+	accounts := []Account{
+		acc(171, "https://vip.hsnb.fun/", "sk-shared", nil),    // 同 key，未开探测，也要并进来
+		acc(170, "https://VIP.hsnb.fun", "sk-shared", probeOK), // 地址大小写、末尾斜杠不同也算同一上游
+		acc(166, "https://lolawa.com", "sk-lolawa", probeOK),
+		acc(200, "https://other.example", "sk-x", nil), // 无人可对账：整组跳过
+		acc(201, "https://lolawa.com", "sk-different", probeOK),
+	}
+	accounts[0].Status = StatusDisabled
+	groups := groupUpstreamAccounts(accounts)
+	require.Len(t, groups, 3)
+	require.Equal(t, int64(166), groups[0].canonical.ID)
+	require.Equal(t, []int64{166}, groups[0].memberIDs())
+	require.Equal(t, int64(170), groups[1].canonical.ID)
+	require.Equal(t, []int64{170, 171}, groups[1].memberIDs())
+	require.Equal(t, int64(201), groups[2].canonical.ID)
+	require.Equal(t, "claude-ccmax + ccmax", groupDisplayName(166, []int64{166, 170}, map[int64]string{166: "claude-ccmax", 170: "ccmax"}))
+	require.Equal(t, "solo", groupDisplayName(9, []int64{9}, map[int64]string{9: "solo"}))
+}
+
+func TestClassifyUpstreamCut(t *testing.T) {
+	live := newBillingWaiverTestContext(t, false)
+	cause, ok := classifyUpstreamCut(live, waiverErr("stream data interval timeout"))
+	require.True(t, ok)
+	require.Equal(t, upstreamCutStreamIdleTimeout, cause)
+	_, ok = classifyUpstreamCut(live, &UpstreamFailoverError{StatusCode: 503})
+	require.False(t, ok, "上游明确拒绝的请求不计入切断")
+	_, ok = classifyUpstreamCut(live, &sseStreamErrorEventError{RawData: "{}"})
+	require.False(t, ok)
+	_, ok = classifyUpstreamCut(live, context.Canceled)
+	require.False(t, ok, "客户端仍在线时的取消不是切断")
+
+	gone := newBillingWaiverTestContext(t, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	gone.Request = gone.Request.WithContext(ctx)
+	cause, ok = classifyUpstreamCut(gone, fmt.Errorf("stream usage incomplete after disconnect: %w", context.Canceled))
+	require.True(t, ok)
+	require.Equal(t, upstreamCutClientDisconnected, cause)
+}
+
+type cutAuditRepoStub struct {
+	UpstreamBillingAuditRepository
+	mu   sync.Mutex
+	rows []UpstreamBillingAnomaly
+}
+
+func (r *cutAuditRepoStub) InsertAnomaly(_ context.Context, a *UpstreamBillingAnomaly) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.rows = append(r.rows, *a)
+	return nil
+}
+
+func (r *cutAuditRepoStub) snapshot() []UpstreamBillingAnomaly {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]UpstreamBillingAnomaly(nil), r.rows...)
+}
+
+func TestRecordUpstreamCutWithoutUsageRequiresDispatch(t *testing.T) {
+	repo := &cutAuditRepoStub{}
+	rl := &RateLimitService{}
+	rl.SetUpstreamBillingAuditService(NewUpstreamBillingAuditService(repo, nil, nil, ""))
+	svc := &GatewayService{rateLimitService: rl}
+	c := newBillingWaiverTestContext(t, false)
+	attempt := time.Now()
+
+	// 还没发往上游就失败：不记。
+	svc.recordUpstreamCutWithoutUsage(context.Background(), c, &Account{ID: 166}, "claude-opus-5-5", attempt, waiverErr("stream data interval timeout"))
+	time.Sleep(50 * time.Millisecond)
+	require.Empty(t, repo.snapshot())
+
+	markUpstreamDispatched(c)
+	svc.recordUpstreamCutWithoutUsage(context.Background(), c, &Account{ID: 166}, "claude-opus-5-5", attempt, waiverErr("stream data interval timeout"))
+	require.Eventually(t, func() bool { return len(repo.snapshot()) == 1 }, time.Second, 10*time.Millisecond)
+	row := repo.snapshot()[0]
+	require.Equal(t, UpstreamAnomalyCutWithoutUsage, row.Kind)
+	require.Equal(t, int64(166), row.AccountID)
+	require.Contains(t, row.Detail, "cause=stream_idle_timeout")
 }

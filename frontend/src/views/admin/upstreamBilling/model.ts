@@ -1,78 +1,95 @@
 import type { UpstreamBillingReconciliation } from '@/api/admin/upstreamBilling'
 
-export type Verdict = 'ok' | 'mismatch' | 'rate' | 'partial' | 'noLocal' | 'noData'
+// 所有金额统一为「上游计费口径」：上游标准成本 × 上游当天实际倍率，
+// 也就是上游从余额里实际扣掉的钱。上游倍率与本地约定一致，不再换算到本站售价。
+
+export type Verdict = 'ok' | 'mismatch' | 'partial' | 'noLocal' | 'noData'
 
 export interface DayView {
   date: string
   verdict: Verdict
+  /** 上游实扣 */
   charged: number
-  shouldPay: number | null
-  diff: number | null
+  /** 按我方用量记录应扣（我方标准成本 × 上游倍率） */
+  shouldPay: number
+  /** 上游实扣 − 应扣，可能为负 */
+  diff: number
+  /** 上游多扣：只统计被判定为有差异的日期（容差内的小波动不算） */
+  overcharge: number
   upstreamRequests: number
   localRequests: number
+  /** 上游比我方多出的请求数（没有对应的本地用量记录） */
+  extraRequests: number
   waivedRequests: number
+  /** 免扣请求在上游的成本（已计入应扣，只是没向用户收取） */
+  waivedUpstream: number
+  /** 我方已发往上游、没拿到用量就结束的请求 */
+  cutRequests: number
+  rate: number | null
   message: string
-  siteActual: number | null
-  siteWaived: number | null
-  siteVarianceEstimate: number | null
 }
 
 export interface AccountView {
   accountId: number
+  memberIds: number[]
   name: string
   verdict: Verdict
   balance: number | null
-  charged: number | null
-  shouldPay: number | null
+  charged: number
+  shouldPay: number
+  overcharge: number
   upstreamRequests: number
   localRequests: number
-  observedRate: number | null
-  expectedRate: number | null
+  extraRequests: number
   waivedRequests: number
+  waivedUpstream: number
+  cutRequests: number
+  rate: number | null
   checkedAt: string | null
   days: DayView[]
-  siteActual: number | null
-  siteWaived: number | null
-  siteVarianceEstimate: number | null
 }
 
 const STATUS_VERDICT: Record<string, Verdict> = {
   ok: 'ok',
   mismatch: 'mismatch',
-  rate_mismatch: 'rate',
+  // 旧版本的「倍率不符」：上游倍率与本地一致后不再单独判定。
+  rate_mismatch: 'ok',
   in_progress: 'partial',
   no_local_usage: 'noLocal'
 }
 
-const VERDICT_SEVERITY: Verdict[] = ['noLocal', 'mismatch', 'rate', 'ok', 'partial', 'noData']
+const VERDICT_SEVERITY: Verdict[] = ['noLocal', 'mismatch', 'ok', 'partial', 'noData']
 
 export function verdictFromStatus(status: string): Verdict {
   return STATUS_VERDICT[status] ?? 'noData'
 }
 
+export function dayRate(r: UpstreamBillingReconciliation): number | null {
+  if (r.upstream_rate != null && r.upstream_rate > 0) return r.upstream_rate
+  if (r.upstream_cost > 0) return r.upstream_actual_cost / r.upstream_cost
+  if (r.expected_rate != null && r.expected_rate > 0) return r.expected_rate
+  return null
+}
+
 export function toDayView(r: UpstreamBillingReconciliation): DayView {
+  const rate = dayRate(r)
+  const shouldPay = r.should_pay ?? r.local_cost * (rate ?? 1)
+  const diff = r.upstream_actual_cost - shouldPay
   const verdict = verdictFromStatus(r.status)
-  const shouldPay = verdict !== 'noLocal' && verdict !== 'noData' && r.expected_rate != null && r.expected_rate > 0
-    ? r.local_cost * r.expected_rate
-    : null
-  const siteGross = siteSum([r.site_actual_cost, r.site_waived_cost])
-  // Daily upstream statements have no customer/group attribution. Reweight each
-  // day's relative variance by that same day's site charges before waivers.
-  const siteVarianceEstimate = shouldPay != null && shouldPay > 0 && siteGross != null
-    ? (r.upstream_actual_cost - shouldPay) / shouldPay * siteGross
-    : null
   return {
     date: r.usage_date,
-    siteActual: r.site_actual_cost ?? null,
-    siteWaived: r.site_waived_cost ?? null,
-    siteVarianceEstimate,
     verdict,
     charged: r.upstream_actual_cost,
     shouldPay,
-    diff: shouldPay == null ? null : r.upstream_actual_cost - shouldPay,
+    diff,
+    overcharge: verdict === 'mismatch' || verdict === 'noLocal' ? Math.max(0, diff) : 0,
     upstreamRequests: r.upstream_requests,
     localRequests: r.local_requests,
+    extraRequests: Math.max(0, r.upstream_requests - r.local_requests),
     waivedRequests: r.local_waived_requests,
+    waivedUpstream: r.waived_upstream_cost ?? r.local_waived_cost * (rate ?? 1),
+    cutRequests: r.cut_requests ?? 0,
+    rate,
     message: r.message
   }
 }
@@ -85,7 +102,7 @@ function worstVerdict(verdicts: Verdict[]): Verdict {
   return 'noData'
 }
 
-/** 只用已结束的自然日计算金额与结论。 */
+/** 每个上游（同一「上游地址 + key」）一张卡片。金额只统计已结束的自然日。 */
 export function buildAccountViews(rows: UpstreamBillingReconciliation[]): AccountView[] {
   const groups = new Map<number, UpstreamBillingReconciliation[]>()
   for (const r of rows) {
@@ -98,40 +115,49 @@ export function buildAccountViews(rows: UpstreamBillingReconciliation[]): Accoun
     const sorted = [...list].sort((a, b) => b.usage_date.localeCompare(a.usage_date))
     const days = sorted.map(toDayView)
     const done = days.filter((d) => d.verdict !== 'partial')
-    const doneRows = sorted.filter((r) => verdictFromStatus(r.status) !== 'partial')
     const sum = (f: (d: DayView) => number) => done.reduce((acc, d) => acc + f(d), 0)
-    const upstreamCost = doneRows.reduce((acc, r) => acc + r.upstream_cost, 0)
-    const charged = sum((d) => d.charged)
-    const shouldPay = done.length && done.every((d) => d.shouldPay != null)
-      ? sum((d) => d.shouldPay ?? 0)
-      : null
+    const members = sorted.find((r) => r.member_account_ids?.length)?.member_account_ids ?? [accountId]
     const balanceRow = sorted.find((r) => r.upstream_balance != null)
-    const expected = sorted.find((r) => r.expected_rate != null)?.expected_rate ?? null
     views.push({
       accountId,
-      siteActual: siteSum(done.map(d => d.siteActual)),
-      siteWaived: siteSum(done.map(d => d.siteWaived)),
-      siteVarianceEstimate: siteSum(done.map(d => d.siteVarianceEstimate)),
+      memberIds: [...members],
       name: sorted[0]?.account_name || `#${accountId}`,
       verdict: worstVerdict((done.length ? done : days).map((d) => d.verdict)),
       balance: balanceRow?.upstream_balance ?? null,
-      charged: done.length ? charged : null,
-      shouldPay,
+      charged: sum((d) => d.charged),
+      shouldPay: sum((d) => d.shouldPay),
+      overcharge: sum((d) => d.overcharge),
       upstreamRequests: sum((d) => d.upstreamRequests),
       localRequests: sum((d) => d.localRequests),
-      observedRate: upstreamCost > 0 ? charged / upstreamCost : null,
-      expectedRate: expected,
+      extraRequests: sum((d) => d.extraRequests),
       waivedRequests: sum((d) => d.waivedRequests),
+      waivedUpstream: sum((d) => d.waivedUpstream),
+      cutRequests: sum((d) => d.cutRequests),
+      rate: days.find((d) => d.rate != null)?.rate ?? null,
       checkedAt: sorted.reduce<string | null>((latest, r) => (!latest || r.checked_at > latest ? r.checked_at : latest), null),
       days
     })
   }
   const severity = (v: Verdict) => VERDICT_SEVERITY.indexOf(v)
-  return views.sort((a, b) => severity(a.verdict) - severity(b.verdict) || a.accountId - b.accountId)
+  return views.sort((a, b) => severity(a.verdict) - severity(b.verdict) || b.overcharge - a.overcharge || a.accountId - b.accountId)
+}
+
+/** 每个本地账号对应的上游倍率，用于把单笔请求的标准成本换算到上游口径。 */
+export function rateByAccount(rows: UpstreamBillingReconciliation[]): Map<number, number> {
+  const out = new Map<number, number>()
+  const sorted = [...rows].sort((a, b) => b.usage_date.localeCompare(a.usage_date))
+  for (const r of sorted) {
+    const rate = dayRate(r)
+    if (rate == null) continue
+    for (const id of r.member_account_ids?.length ? r.member_account_ids : [r.account_id]) {
+      if (!out.has(id)) out.set(id, rate)
+    }
+  }
+  return out
 }
 
 export function needsAttention(v: Verdict): boolean {
-  return v === 'mismatch' || v === 'rate' || v === 'noLocal'
+  return v === 'mismatch' || v === 'noLocal'
 }
 
 export function siteSum(amounts: (number | null | undefined)[]): number | null {
@@ -144,6 +170,11 @@ export function formatMoney(v: number | null | undefined, digits = 2): string {
   if (v == null || Number.isNaN(v)) return '—'
   const sign = v < 0 ? '-' : ''
   return `${sign}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`
+}
+
+export function signedMoney(v: number): string {
+  if (Math.abs(v) < 0.005) return formatMoney(0)
+  return (v > 0 ? '+' : '') + formatMoney(v)
 }
 
 export function formatCount(n: number | null | undefined, locale: string): string {

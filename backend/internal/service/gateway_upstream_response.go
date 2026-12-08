@@ -749,9 +749,6 @@ const (
 	StreamBillingWaiveVerifiedDeliveredUsage   = "client_gone_verified_usage"
 )
 
-// errClientGoneBeforeContent 表示客户端在收到任何内容前已断开，网关停止读取上游，不再为无人接收的响应计费。
-var errClientGoneBeforeContent = errors.New("stream usage incomplete: client disconnected before any content was delivered")
-
 // incompleteStreamWaiveReason 决定一个未正常结束的流是否向下游免扣：
 //   - 客户端在收到内容后主动断开：只有可核实的输出用量才可计费；
 //   - 客户端在收到任何内容前断开：免扣；
@@ -1285,13 +1282,9 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		resetKeepaliveTimer()
 	}
 
+	// 客户端在收到内容前离开时也继续读完上游（受 drain 预算与数据间隔超时约束）：
+	// 中转上游不会因为我们断开而停止计费，读完才能拿到真实用量；是否向下游计费由结算规则决定。
 	for {
-		if clientDisconnected && !contentDelivered && (timing != nil || s.waiveDisconnectBeforeContent(ctx)) {
-			// 客户端在收到任何内容前已经离开（例如首包等待超时）：不再为无人接收的
-			// 响应继续读取上游。已观测 usage 交由独立的结算规则处理。
-			logger.LegacyPrintf("service.gateway", "Client disconnected before any content was delivered, stop draining upstream: account=%d", account.ID)
-			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: true}, errClientGoneBeforeContent
-		}
 		select {
 		case ev, ok := <-events:
 			if ok {

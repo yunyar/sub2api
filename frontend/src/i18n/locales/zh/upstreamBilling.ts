@@ -10,13 +10,12 @@ export default {
       pricing: '使用记录 #{id} · 倍率及减免前费用', multiplier: '本站计费倍率',
       search: '本站或上游请求号', delivered: '网关已确认写出的输出 Token',
       source: '用量来自网关计量记录，实扣来自匹配的本站使用记录。缺少记录显示为「—」。网关写出量与客户实际接收量需分别核对。',
-      lifetime: '共为用户免扣', lifetimeHint: '自首条免扣台账记录起累计', selectMatching: '选择全部 {count} 条匹配记录'
+      selectMatching: '选择全部 {count} 条匹配记录'
     },
     site: {
-      variance: '上游差额（本站折算）', varianceBasis: '折算差额按每日本站减免前应计金额乘以上游实扣偏差率估算。偏差率以本地标准成本乘约定上游倍率为基准。',
-      gross: '本站减免前应计', waived: '本站已减免', charged: '本站实际计费',
+      gross: '本站减免前应计（用户侧）', waived: '本站已减免（用户侧）', charged: '本站实际计费（用户侧）',
       input: '输入 Token', output: '计量输出 Token', cacheRead: '缓存读取', cacheWrite: '缓存写入',
-      detail: '异常详情', upstreamVariance: '上游实扣偏差率', refresh: '请重新核对以补全本站金额'
+      detail: '异常详情'
     },
     views: { accounts: '账号日账', anomalies: '异常请求' },
     loadFailed: '加载失败，请刷新后重试。',
@@ -31,9 +30,12 @@ export default {
     neverChecked: '尚未核对',
     runDone: '已核对 {count} 个上游账号',
     stats: {
-      closedDays: '仅统计已结束日期',
-      waived: '已为用户免扣',
-      waivedHint: '依据已记录的免扣金额',
+      overcharge: '上游多扣',
+      overchargeHint: '有差异的日期里，上游实扣超出我方记录应扣的部分（已结束日期）',
+      waived: '免扣请求的上游成本',
+      waivedHint: '{count} 笔，上游已收、已计入应扣，没有向用户收取',
+      cut: '已发出未拿到用量',
+      cutHint: '已结束日期里发往上游、没拿到用量就结束的请求，上游可能已计费',
       attention: '需要关注的上游',
       attentionHint: '共 {total} 个上游账号',
       paused: '自动暂停中',
@@ -46,27 +48,26 @@ export default {
       emptyHint: '只有接入的上游也是 sub2api（「上游计费探测」显示正常）时才能自动核对。点「立即核对」试试。',
       balance: '上游余额',
       charged: '上游实扣',
-      shouldPay: '本地估算',
-      diff: '估算差额',
+      shouldPay: '按我方记录应扣',
+      overcharge: '上游多扣',
+      waived: '免扣请求（上游已收）',
+      requestCount: '{count} 笔',
+      merged: '{count} 个账号共用同一上游 key，已合并对账',
+      basis: '金额均为上游计费口径：上游实扣来自上游账单；应扣 = 我方用量记录 × 上游倍率；多扣 = 两者之差。',
+      extraNote: '上游比我方多记了 {count} 次请求（我方没有用量记录）。同期我方有 {cut} 次请求已发往上游、没拿到用量就结束，可在「异常请求」中导出核对。',
       requests: '请求数',
       upstream: '上游',
       ours: '我方',
-      rate: '计费倍率',
-      actual: '实际',
-      agreed: '约定',
-      unknown: '未知',
       days: '每日情况',
       showDetail: '查看每日明细',
       hideDetail: '收起明细',
       recheck: '重新核对',
       date: '日期',
-      conclusion: '结论',
-      waivedNote: '其中 {count} 笔已记录客户免扣'
+      conclusion: '结论'
     },
     verdict: {
       ok: '未发现明显差异',
-      mismatch: '有差异待核对',
-      rate: '倍率不符',
+      mismatch: '上游多扣待核对',
       partial: '今日统计中',
       noLocal: '我方无记录',
       noData: '暂无数据'
@@ -84,7 +85,7 @@ export default {
       filterUser: '筛选',
       what: '发生了什么',
       usage: '上游计量',
-      upstreamCost: '上游可能扣',
+      upstreamCost: '上游成本（上游口径）',
       waived: '已为用户免扣',
       status: '处理状态',
       copy: '复制请求号',
@@ -130,6 +131,7 @@ export default {
         waived_unverified_usage: '回复途中断开，输出量无法核实',
         waived_verified_usage: '回复途中断开',
         upstream_error_event: '请求失败',
+        cut_without_usage: '请求未完成',
         other: '请求异常'
       }
     },
@@ -153,7 +155,8 @@ export default {
       waived_client_gone: '网关写出内容前，下游连接断开',
       waived_unverified_usage: '客户中途断开，输出量无法核实',
       waived_verified_usage: '客户断开，已免扣可核实的用量',
-      upstream_error_event: '上游返回错误（如余额不足），请求失败'
+      upstream_error_event: '上游返回错误（如余额不足），请求失败',
+      cut_without_usage: '已发往上游，没拿到用量就结束（上游可能已计费）'
     },
     usage: {
       cacheWrite: '缓存写 {n}',
@@ -171,8 +174,8 @@ export default {
     },
     help: {
       title: '这些数字怎么来的？',
-      line1: '「上游实扣」来自上游 sub2api 的 /v1/usage 日账单；「按我方记录应扣」= 我方记录的标准成本 × 约定倍率。',
-      line2: '上游实扣明显高于应扣、请求数比我方多、或实际倍率高于约定倍率时，会标记为异常。当天数据仍在累计，次日才下结论。',
+      line1: '「上游实扣」来自上游 sub2api 的 /v1/usage 日账单；「按我方记录应扣」= 我方用量记录的标准成本 × 上游倍率。',
+      line2: '上游实扣明显高于应扣、或请求数比我方多时标记为待核对。共用同一上游 key 的账号合并对账。当天数据仍在累计，次日才下结论。',
       line3: '用户请求失败（上游中途断开、用户收到内容前就断开、上游报错）时我们不向用户收费，并把这些请求记入明细，方便导出给上游申诉。'
     }
   }

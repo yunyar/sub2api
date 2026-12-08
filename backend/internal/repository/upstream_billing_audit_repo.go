@@ -191,27 +191,28 @@ func (r *upstreamBillingAuditRepository) UpdateAnomalyStatus(ctx context.Context
 
 // LocalDailyUsage 本地按日聚合：usage_logs（含免扣记录，免扣记录 actual_cost=0 但 total_cost 保留）
 // 与台账中没有 usage_log 的上游错误事件请求数。
-func (r *upstreamBillingAuditRepository) LocalDailyUsage(ctx context.Context, accountID int64, start, end time.Time, tz string) ([]service.UpstreamLocalDailyUsage, error) {
+func (r *upstreamBillingAuditRepository) LocalDailyUsage(ctx context.Context, accountIDs []int64, start, end time.Time, tz string) ([]service.UpstreamLocalDailyUsage, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		WITH u AS (
 			SELECT to_char(created_at AT TIME ZONE $4::text, 'YYYY-MM-DD') AS d,
 				COUNT(*) AS req, COALESCE(SUM(total_cost),0) AS cost, SUM(actual_cost) AS site_actual,
 				COUNT(*) FILTER (WHERE stream_billing_waive_reason IS NOT NULL AND actual_cost > 0) AS charged_waived
 			FROM usage_logs
-			WHERE account_id = $1 AND created_at >= $2 AND created_at < $3
+			WHERE account_id = ANY($1::bigint[]) AND created_at >= $2 AND created_at < $3
 			GROUP BY 1
 		), a AS (
 			SELECT to_char(created_at AT TIME ZONE $4::text, 'YYYY-MM-DD') AS d,
-				COUNT(*) FILTER (WHERE kind <> $5::varchar AND (kind NOT IN ('disconnect_timing_verified','disconnect_timing_input_only') OR waived_downstream_cost > 0)) AS waived_req,
-				COALESCE(SUM(estimated_upstream_cost) FILTER (WHERE kind <> $5::varchar AND (kind NOT IN ('disconnect_timing_verified','disconnect_timing_input_only') OR waived_downstream_cost > 0)),0) AS waived_cost,
-				COUNT(*) AS anomaly_req, SUM(waived_downstream_cost) AS site_waived
+				COUNT(*) FILTER (WHERE kind NOT IN ($5::varchar, $6::varchar) AND (kind NOT IN ('disconnect_timing_verified','disconnect_timing_input_only') OR waived_downstream_cost > 0)) AS waived_req,
+				COALESCE(SUM(estimated_upstream_cost) FILTER (WHERE kind NOT IN ($5::varchar, $6::varchar) AND (kind NOT IN ('disconnect_timing_verified','disconnect_timing_input_only') OR waived_downstream_cost > 0)),0) AS waived_cost,
+				COUNT(*) FILTER (WHERE kind <> $6::varchar) AS anomaly_req, SUM(waived_downstream_cost) AS site_waived,
+				COUNT(*) FILTER (WHERE kind = $6::varchar) AS cut_req
 			FROM upstream_billing_anomalies
-			WHERE account_id = $1 AND created_at >= $2 AND created_at < $3
+			WHERE account_id = ANY($1::bigint[]) AND created_at >= $2 AND created_at < $3
 			GROUP BY 1
 		)
 		SELECT COALESCE(u.d, a.d), COALESCE(u.req,0), COALESCE(u.cost,0), COALESCE(a.waived_req,0), COALESCE(a.waived_cost,0), COALESCE(a.anomaly_req,0), COALESCE(u.charged_waived,0),
-			COALESCE(u.site_actual,0), COALESCE(a.site_waived,0)
-		FROM u FULL OUTER JOIN a ON a.d = u.d`, accountID, start, end, tz, service.UpstreamAnomalyStreamErrorEvent)
+			COALESCE(u.site_actual,0), COALESCE(a.site_waived,0), COALESCE(a.cut_req,0)
+		FROM u FULL OUTER JOIN a ON a.d = u.d`, pq.Array(accountIDs), start, end, tz, service.UpstreamAnomalyStreamErrorEvent, service.UpstreamAnomalyCutWithoutUsage)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +220,7 @@ func (r *upstreamBillingAuditRepository) LocalDailyUsage(ctx context.Context, ac
 	out := []service.UpstreamLocalDailyUsage{}
 	for rows.Next() {
 		var l service.UpstreamLocalDailyUsage
-		if err := rows.Scan(&l.UsageDate, &l.Requests, &l.Cost, &l.WaivedRequests, &l.WaivedCost, &l.AnomalyRequests, &l.ChargedWaivedRequests, &l.SiteActualCost, &l.SiteWaivedCost); err != nil {
+		if err := rows.Scan(&l.UsageDate, &l.Requests, &l.Cost, &l.WaivedRequests, &l.WaivedCost, &l.AnomalyRequests, &l.ChargedWaivedRequests, &l.SiteActualCost, &l.SiteWaivedCost, &l.CutRequests); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
@@ -242,8 +243,9 @@ func (r *upstreamBillingAuditRepository) UpsertReconciliation(ctx context.Contex
 		INSERT INTO upstream_billing_reconciliations (
 			account_id, usage_date, upstream_requests, upstream_cost, upstream_actual_cost, upstream_balance,
 			local_requests, local_cost, local_waived_requests, local_waived_cost, anomaly_requests,
-			expected_rate, observed_rate, status, message, checked_at, site_actual_cost, site_waived_cost
-		) VALUES ($1,$2::date,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+			expected_rate, observed_rate, status, message, checked_at, site_actual_cost, site_waived_cost,
+			member_account_ids, cut_requests
+		) VALUES ($1,$2::date,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::bigint[],$20)
 		ON CONFLICT (account_id, usage_date) DO UPDATE SET
 			upstream_requests = EXCLUDED.upstream_requests,
 			upstream_cost = EXCLUDED.upstream_cost,
@@ -260,10 +262,29 @@ func (r *upstreamBillingAuditRepository) UpsertReconciliation(ctx context.Contex
 			message = EXCLUDED.message,
 			checked_at = EXCLUDED.checked_at,
 			site_actual_cost = EXCLUDED.site_actual_cost,
-			site_waived_cost = EXCLUDED.site_waived_cost`,
+			site_waived_cost = EXCLUDED.site_waived_cost,
+			member_account_ids = EXCLUDED.member_account_ids,
+			cut_requests = EXCLUDED.cut_requests`,
 		x.AccountID, x.UsageDate, x.UpstreamRequests, x.UpstreamCost, x.UpstreamActualCost, bal,
 		x.LocalRequests, x.LocalCost, x.LocalWaivedRequests, x.LocalWaivedCost, x.AnomalyRequests,
-		exp, obs, x.Status, x.Message, x.CheckedAt, x.SiteActualCost, x.SiteWaivedCost)
+		exp, obs, x.Status, x.Message, x.CheckedAt, x.SiteActualCost, x.SiteWaivedCost,
+		pq.Array(nonNilIDs(x.MemberAccountIDs, x.AccountID)), x.CutRequests)
+	return err
+}
+
+func nonNilIDs(ids []int64, fallback int64) []int64 {
+	if len(ids) == 0 {
+		return []int64{fallback}
+	}
+	return ids
+}
+
+// DeleteReconciliations 删除被合并进其他上游的账号的旧对账行。
+func (r *upstreamBillingAuditRepository) DeleteReconciliations(ctx context.Context, accountIDs []int64) error {
+	if len(accountIDs) == 0 {
+		return nil
+	}
+	_, err := r.db.ExecContext(ctx, `DELETE FROM upstream_billing_reconciliations WHERE account_id = ANY($1::bigint[])`, pq.Array(accountIDs))
 	return err
 }
 
@@ -289,7 +310,8 @@ func (r *upstreamBillingAuditRepository) ListReconciliations(ctx context.Context
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT account_id, to_char(usage_date,'YYYY-MM-DD'), upstream_requests, upstream_cost, upstream_actual_cost, upstream_balance,
 			local_requests, local_cost, local_waived_requests, local_waived_cost, anomaly_requests,
-			expected_rate, observed_rate, status, COALESCE(message,''), checked_at, site_actual_cost, site_waived_cost
+			expected_rate, observed_rate, status, COALESCE(message,''), checked_at, site_actual_cost, site_waived_cost,
+			member_account_ids, cut_requests
 		FROM upstream_billing_reconciliations WHERE `+strings.Join(conds, " AND ")+`
 		ORDER BY usage_date DESC, account_id ASC LIMIT 2000`, args...)
 	if err != nil {
@@ -300,11 +322,14 @@ func (r *upstreamBillingAuditRepository) ListReconciliations(ctx context.Context
 	for rows.Next() {
 		var x service.UpstreamBillingReconciliation
 		var bal, exp, obs sql.NullFloat64
+		var members pq.Int64Array
 		if err := rows.Scan(&x.AccountID, &x.UsageDate, &x.UpstreamRequests, &x.UpstreamCost, &x.UpstreamActualCost, &bal,
 			&x.LocalRequests, &x.LocalCost, &x.LocalWaivedRequests, &x.LocalWaivedCost, &x.AnomalyRequests,
-			&exp, &obs, &x.Status, &x.Message, &x.CheckedAt, &x.SiteActualCost, &x.SiteWaivedCost); err != nil {
+			&exp, &obs, &x.Status, &x.Message, &x.CheckedAt, &x.SiteActualCost, &x.SiteWaivedCost,
+			&members, &x.CutRequests); err != nil {
 			return nil, err
 		}
+		x.MemberAccountIDs = []int64(members)
 		if bal.Valid {
 			v := bal.Float64
 			x.UpstreamBalance = &v

@@ -85,26 +85,34 @@ describe('UpstreamBillingPanel', () => {
     expect(ids).toEqual(rows.map(r => r.id))
   })
 
-  it('changes the reporting dates without filtering lifetime waivers', async () => {
-    api.summarizeAnomalies.mockImplementation(async q => [{ waived_downstream_cost: q.start_date ? 12 : 640 }])
+  it('shows overcharge and waivers on the same upstream basis and reloads by date', async () => {
+    api.listReconciliations.mockResolvedValue([{
+      account_id: 166, account_name: 'claude-ccmax', usage_date: '2026-12-07', upstream_requests: 158037, upstream_cost: 13126.03,
+      upstream_actual_cost: 10500.83, local_requests: 155598, local_cost: 12342.85, local_waived_requests: 323, local_waived_cost: 111.51,
+      anomaly_requests: 323, cut_requests: 2100, observed_rate: 0.8, upstream_rate: 0.8, cost_diff: 0, request_diff: 0, overcharge_estimate: 0,
+      status: 'mismatch', message: '', checked_at: '2026-12-08T01:00:00Z'
+    }])
     const wrapper = await mountPanel()
+    expect(wrapper.text()).toContain('$626.55')
+    expect(wrapper.text()).toContain('$89.21')
+    expect(wrapper.text()).toContain('2,100')
     wrapper.findComponent({ name: 'DateRangePicker' }).vm.$emit('change', { startDate: '2026-12-02', endDate: '2026-12-02' })
     await flushPromises()
     expect(api.summarizeAnomalies).toHaveBeenLastCalledWith({ start_date: '2026-12-02', end_date: '2026-12-02' })
-    expect(wrapper.text()).toContain('$640.00')
-    expect(wrapper.text()).toContain('$12.00')
-    api.summarizeAnomalies.mockResolvedValue([])
+    expect(api.listReconciliations).toHaveBeenLastCalledWith({ start_date: '2026-12-02', end_date: '2026-12-02' })
+    api.listReconciliations.mockResolvedValue([])
   })
   it('persists a chosen column and exports only the selected fields', async () => {
     localStorage.clear()
     const wrapper = await mountPanel()
     const button = (text: string) => wrapper.findAll('button').find(b => b.text() === text)!
     await button('admin.users.columnSettings').trigger('click')
-    const label = wrapper.findAll('label').find(l => l.text() === 'adminUpstreamBilling.anomalies.requestId')!
-    await label.get('input').setValue(true)
+    const label = (text: string) => wrapper.findAll('label').find(l => l.text() === text)!
+    await label('adminUpstreamBilling.anomalies.account').get('input').setValue(false)
+    await label('adminUpstreamBilling.anomalies.requestId').get('input').setValue(true)
     expect(wrapper.get('tbody').text()).toContain('private-request-id')
     expect(wrapper.get('tbody').text()).not.toContain('private-upstream-id')
-    expect(JSON.parse(localStorage.getItem('admin-upstream-anomaly-columns-v1')!)).toContain('requestId')
+    expect(JSON.parse(localStorage.getItem('admin-upstream-anomaly-columns-v2')!)).toContain('requestId')
     const create = vi.fn(() => 'blob:test')
     vi.stubGlobal('URL', Object.assign(class {}, { createObjectURL: create, revokeObjectURL: vi.fn() }))
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
@@ -133,6 +141,9 @@ describe('UpstreamBillingPanel', () => {
     expect(anomalyValue({ ...record, site_actual_cost: 0 }, 'gross')).toBe(3)
     expect(anomalyValue({ ...record, site_actual_cost: undefined }, 'gross')).toBeNull()
     expect(anomalyValue({ ...record, kind: 'upstream_error_event' }, 'waived')).toBeNull()
+    // 上游成本按上游倍率换算到上游口径。
+    expect(anomalyValue(record, 'upstreamCost', 0.8)).toBe(640)
+    expect(anomalyValue({ ...record, estimated_upstream_cost: undefined }, 'upstreamCost', 0.8)).toBeNull()
     expect(visibleAnomalyColumns(['obsolete'])).toEqual(defaultColumns)
   })
   it('previews only selected rows and allows hiding display fields without exposing upstream data', async () => {
