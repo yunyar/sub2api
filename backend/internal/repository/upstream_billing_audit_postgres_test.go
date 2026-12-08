@@ -164,4 +164,40 @@ func TestUpstreamBillingAuditRepositoryWithPostgres(t *testing.T) {
 	require.InDelta(t, siteWaiver, *recs[0].SiteWaivedCost, 1e-6)
 	require.Equal(t, []int64{170, 171}, recs[0].MemberAccountIDs)
 	require.EqualValues(t, 7, recs[0].CutRequests)
+
+	// 本站逐条对账：每条请求的上游扣额 = 标准成本 × 上游倍率，与用户扣款逐条比较。
+	_, err = db.ExecContext(ctx, `INSERT INTO users (id, email, password_hash) VALUES (374, 'audit-site@example.test', 'x')`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO accounts (id, name, platform, type) VALUES (170, 'ccmax', 'anthropic', 'apikey'), (171, 'ccmax fable', 'anthropic', 'apikey')`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO api_keys (id, user_id, key, name) VALUES (598, 374, 'sk-audit-site-test', 'audit')`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO usage_logs (user_id, api_key_id, account_id, model, total_cost, actual_cost, created_at) VALUES
+		(374, 598, 170, 'm', 10, 80, $1), (374, 598, 171, 'm', 5, 0, $1), (374, 598, 170, 'm', 2, 1, $2)`, day, day.Add(26*time.Hour))
+	require.NoError(t, err)
+	siteRows, err := repo.SiteRequestDailyUsage(ctx, []int64{170, 171}, []float64{0.7, 0.7}, start, end, "Asia/Shanghai")
+	require.NoError(t, err)
+	byKey := map[string]service.SiteRequestUsageRow{}
+	for _, r := range siteRows {
+		byKey[fmt.Sprintf("%d|%s", r.AccountID, r.UsageDate)] = r
+	}
+	a170 := byKey["170|2026-12-02"]
+	require.EqualValues(t, 1, a170.Requests)
+	require.InDelta(t, 80, a170.UserCharged, 1e-9)
+	require.InDelta(t, 7, a170.UpstreamCharged, 1e-9)
+	require.EqualValues(t, 0, a170.LossRequests)
+	require.EqualValues(t, 1, a170.WaivedRequests)
+	require.InDelta(t, 53.27, a170.WaivedUserAmount, 1e-6)
+	a171 := byKey["171|2026-12-02"]
+	require.EqualValues(t, 1, a171.Requests)
+	require.InDelta(t, 3.5, a171.UpstreamCharged, 1e-9)
+	require.EqualValues(t, 1, a171.LossRequests)
+	require.InDelta(t, 3.5, a171.LossAmount, 1e-9)
+	require.EqualValues(t, 1, a171.CutRequests)
+	nextDay := byKey["170|2026-12-03"]
+	require.EqualValues(t, 1, nextDay.LossRequests)
+	require.InDelta(t, 0.4, nextDay.LossAmount, 1e-9)
+	noRows, err := repo.SiteRequestDailyUsage(ctx, nil, nil, start, end, "Asia/Shanghai")
+	require.NoError(t, err)
+	require.Empty(t, noRows)
 }

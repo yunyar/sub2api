@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { UpstreamBillingReconciliation } from '@/api/admin/upstreamBilling'
-import { buildAccountViews, rateByAccount, toDayView } from './model'
+import { buildAccountViews, buildSiteViews, rateByAccount, siteRateByAccount, toDayView } from './model'
 
 function row(overrides: Partial<UpstreamBillingReconciliation> = {}): UpstreamBillingReconciliation {
   return {
@@ -70,5 +70,33 @@ describe('upstream billing audit amounts (upstream basis)', () => {
     ])
     expect(rates.get(171)).toBeCloseTo(0.7, 6)
     expect(rates.get(166)).toBeCloseTo(10500.83 / 13126.03, 6)
+  })
+})
+
+describe('site per-request reconciliation', () => {
+  const site = (overrides: Record<string, unknown> = {}) => ({
+    account_id: 170, member_account_ids: [170, 171], account_name: 'ccmax + ccmax (Fable)', usage_date: '2026-12-07', rate: 0.7,
+    rate_source: 'upstream_probe', requests: 10, user_charged: 80, upstream_charged: 7, margin: 73, loss_requests: 1, loss_amount: 0.5,
+    waived_requests: 1, waived_user_amount: 8, cut_requests: 2, key_bill_actual: 50, key_bill_requests: 900, ...overrides
+  })
+
+  it('sums each upstream across days and keeps the key bill only as a reference', () => {
+    const [view] = buildSiteViews([site(), site({ usage_date: '2026-12-08', requests: 5, user_charged: 40, upstream_charged: 3.5, margin: 36.5, loss_requests: 0, loss_amount: 0, key_bill_actual: 20, key_bill_requests: 300 })])
+    expect(view).toMatchObject({ accountId: 170, memberIds: [170, 171], requests: 15, userCharged: 120, lossRequests: 1, cutRequests: 4, keyBillActual: 70, keyBillRequests: 1200 })
+    expect(view.upstreamCharged).toBeCloseTo(10.5, 6)
+    expect(view.margin).toBeCloseTo(109.5, 6)
+    expect(view.days.map((d) => d.date)).toEqual(['2026-12-08', '2026-12-07'])
+  })
+
+  it('sums the key bill only over the days that have one', () => {
+    const [view] = buildSiteViews([site(), site({ usage_date: '2026-12-08', key_bill_actual: undefined, key_bill_requests: undefined })])
+    expect(view).toMatchObject({ keyBillActual: 50, keyBillRequests: 900, keyBillDays: 1 })
+    const [none] = buildSiteViews([site({ key_bill_actual: undefined, key_bill_requests: undefined })])
+    expect(none.keyBillActual).toBeNull()
+  })
+
+  it('maps merged accounts to the upstream rate', () => {
+    const rates = siteRateByAccount([site()])
+    expect(rates.get(171)).toBe(0.7)
   })
 })

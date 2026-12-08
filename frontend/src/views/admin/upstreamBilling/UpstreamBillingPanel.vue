@@ -23,7 +23,7 @@
         class="min-w-0 px-3 py-3 sm:px-5"
       >
         <p class="text-sm font-medium text-gray-500 dark:text-dark-400">{{ s.label }}</p>
-        <p class="mt-1 break-words text-xl font-semibold tabular-nums sm:text-2xl" :class="s.valueClass">{{ s.value }}</p>
+        <p class="mt-1 whitespace-nowrap text-lg font-semibold tabular-nums sm:text-xl" :class="s.valueClass">{{ s.value }}</p>
         <p class="mt-1.5 text-xs text-gray-400 dark:text-dark-500">{{ s.hint }}</p>
       </div>
     </section>
@@ -70,11 +70,11 @@
         </p>
       </div>
 
-      <div v-if="loading && accounts.length === 0" class="space-y-2" aria-busy="true">
+      <div v-if="loading && siteViews.length === 0" class="space-y-2" aria-busy="true">
         <div v-for="i in 3" :key="i" class="h-12 animate-pulse rounded-md bg-gray-100 dark:bg-dark-800"></div>
       </div>
 
-      <div v-else-if="!overviewFailed && accounts.length === 0" class="flex flex-col items-center px-6 py-12 text-center">
+      <div v-else-if="!overviewFailed && siteViews.length === 0" class="flex flex-col items-center px-6 py-12 text-center">
         <div class="flex h-14 w-14 items-center justify-center rounded-2xl bg-gray-100 dark:bg-dark-700">
           <Icon name="chart" size="lg" class="text-gray-400" />
         </div>
@@ -82,58 +82,65 @@
         <p class="mt-1 max-w-md text-sm text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.emptyHint') }}</p>
       </div>
 
-      <div v-else-if="accounts.length" class="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,25rem),1fr))] gap-3">
-        <article v-for="a in accounts" :key="a.accountId" class="min-w-0 rounded-lg border border-gray-200 p-4 dark:border-dark-700">
+      <div v-else-if="siteViews.length" class="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,25rem),1fr))] gap-3">
+        <article v-for="a in siteViews" :key="a.accountId" class="min-w-0 rounded-lg border border-gray-200 p-4 dark:border-dark-700">
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
               <h3 class="break-words text-base font-semibold text-gray-900 dark:text-white">{{ a.name }}</h3>
               <p class="mt-0.5 text-xs text-gray-400 dark:text-dark-500">
                 {{ a.memberIds.map((id) => `#${id}`).join(' · ') }}
-                <template v-if="a.memberIds.length > 1"> · {{ t('adminUpstreamBilling.accounts.merged', { count: a.memberIds.length }) }}</template>
-                <template v-if="a.balance != null"> · {{ t('adminUpstreamBilling.accounts.balance') }} {{ formatMoney(a.balance) }}</template>
+                · {{ t(a.rateSource === 'upstream_probe' ? 'adminUpstreamBilling.accounts.rateUpstream' : 'adminUpstreamBilling.accounts.rateAccount', { rate: a.rate.toFixed(3) }) }}
+                <template v-if="balanceOf(a.accountId) != null"> · {{ t('adminUpstreamBilling.accounts.balance') }} {{ formatMoney(balanceOf(a.accountId)) }}</template>
               </p>
             </div>
-            <span class="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium" :class="verdictStyle(a.verdict).pill">
-              <span class="h-1.5 w-1.5 rounded-full" :class="verdictStyle(a.verdict).dot"></span>
-              {{ t(`adminUpstreamBilling.verdict.${a.verdict}`) }}
+            <span class="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium" :class="a.lossRequests ? 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300' : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300'">
+              <span class="h-1.5 w-1.5 rounded-full" :class="a.lossRequests ? 'bg-amber-500' : 'bg-emerald-500'"></span>
+              {{ a.lossRequests ? t('adminUpstreamBilling.accounts.lossPill', { count: a.lossRequests.toLocaleString() }) : t('adminUpstreamBilling.accounts.okPill') }}
             </span>
           </div>
 
           <div class="mt-4 grid grid-cols-3 gap-2 border-y border-gray-100 py-3 dark:border-dark-700">
             <div class="min-w-0">
-              <p class="text-xs text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.charged') }}</p>
-              <p class="mt-1 break-words font-semibold tabular-nums text-gray-900 dark:text-white">{{ formatMoney(a.charged) }}</p>
+              <p class="text-xs text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.userCharged') }}</p>
+              <p class="mt-1 break-words font-semibold tabular-nums text-gray-900 dark:text-white">{{ formatMoney(a.userCharged) }}</p>
             </div>
             <div class="min-w-0">
-              <p class="text-xs text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.shouldPay') }}</p>
-              <p class="mt-1 break-words font-semibold tabular-nums text-gray-900 dark:text-white">{{ formatMoney(a.shouldPay) }}</p>
+              <p class="text-xs text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.upstreamCharged') }}</p>
+              <p class="mt-1 break-words font-semibold tabular-nums text-gray-900 dark:text-white">{{ formatMoney(a.upstreamCharged) }}</p>
             </div>
             <div class="min-w-0">
-              <p class="text-xs text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.overcharge') }}</p>
-              <p class="mt-1 break-words font-semibold tabular-nums" :class="a.overcharge > 0.005 && needsAttention(a.verdict) ? 'text-red-600 dark:text-red-400' : 'text-gray-900 dark:text-white'">{{ formatMoney(a.overcharge) }}</p>
+              <p class="text-xs text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.margin') }}</p>
+              <p class="mt-1 break-words font-semibold tabular-nums" :class="a.margin < 0 ? 'text-red-600 dark:text-red-400' : 'text-gray-900 dark:text-white'">{{ signedMoney(a.margin) }}</p>
             </div>
           </div>
 
           <dl class="mt-3 space-y-2 text-sm">
             <div class="flex flex-wrap items-center justify-between gap-x-3">
-              <dt class="text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.requests') }}</dt>
-              <dd class="tabular-nums text-gray-800 dark:text-dark-200">
-                {{ t('adminUpstreamBilling.accounts.upstream') }} {{ a.upstreamRequests.toLocaleString() }}
-                <span class="mx-1 text-gray-300 dark:text-dark-600">/</span>
-                {{ t('adminUpstreamBilling.accounts.ours') }} {{ a.localRequests.toLocaleString() }}
+              <dt class="text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.siteRequests') }}</dt>
+              <dd class="tabular-nums text-gray-800 dark:text-dark-200">{{ a.requests.toLocaleString() }}</dd>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-x-3">
+              <dt class="text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.loss') }}</dt>
+              <dd class="tabular-nums" :class="a.lossAmount > 0.005 ? 'text-amber-700 dark:text-amber-300' : 'text-gray-800 dark:text-dark-200'">
+                {{ formatMoney(a.lossAmount) }}
+                <span class="text-xs text-gray-400 dark:text-dark-500">{{ t('adminUpstreamBilling.accounts.requestCount', { count: a.lossRequests.toLocaleString() }) }}</span>
               </dd>
             </div>
             <div class="flex flex-wrap items-center justify-between gap-x-3">
-              <dt class="text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.waived') }}</dt>
+              <dt class="text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.waivedUser') }}</dt>
               <dd class="tabular-nums text-gray-800 dark:text-dark-200">
-                {{ formatMoney(a.waivedUpstream) }}
-                <span class="text-xs text-gray-400 dark:text-dark-500">{{ t('adminUpstreamBilling.accounts.requestCount', { count: a.waivedRequests }) }}</span>
+                {{ formatMoney(a.waivedUserAmount) }}
+                <span class="text-xs text-gray-400 dark:text-dark-500">{{ t('adminUpstreamBilling.accounts.requestCount', { count: a.waivedRequests.toLocaleString() }) }}</span>
               </dd>
+            </div>
+            <div v-if="a.cutRequests" class="flex flex-wrap items-center justify-between gap-x-3">
+              <dt class="text-gray-500 dark:text-dark-400">{{ t('adminUpstreamBilling.accounts.cut') }}</dt>
+              <dd class="tabular-nums text-amber-700 dark:text-amber-300">{{ t('adminUpstreamBilling.accounts.requestCount', { count: a.cutRequests.toLocaleString() }) }}</dd>
             </div>
           </dl>
 
-          <p v-if="a.extraRequests > 0 && needsAttention(a.verdict)" class="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">
-            {{ t('adminUpstreamBilling.accounts.extraNote', { count: a.extraRequests.toLocaleString(), cut: a.cutRequests.toLocaleString() }) }}
+          <p v-if="a.keyBillActual != null" class="mt-3 rounded-lg bg-gray-50 px-3 py-2 text-xs leading-relaxed text-gray-500 dark:bg-dark-900/40 dark:text-dark-400">
+            {{ t('adminUpstreamBilling.accounts.keyBill', { days: a.keyBillDays, amount: formatMoney(a.keyBillActual), count: (a.keyBillRequests ?? 0).toLocaleString() }) }}
           </p>
 
           <div class="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-3 dark:border-dark-700">
@@ -152,32 +159,26 @@
               <thead class="bg-gray-50 text-xs text-gray-500 dark:bg-dark-900/40 dark:text-dark-400">
                 <tr>
                   <th class="px-3 py-2 text-left font-medium">{{ t('adminUpstreamBilling.accounts.date') }}</th>
-                  <th class="px-3 py-2 text-right font-medium">{{ t('adminUpstreamBilling.accounts.charged') }}</th>
-                  <th class="px-3 py-2 text-right font-medium">{{ t('adminUpstreamBilling.accounts.shouldPay') }}</th>
-                  <th class="px-3 py-2 text-right font-medium">{{ t('adminUpstreamBilling.accounts.overcharge') }}</th>
-                  <th class="px-3 py-2 text-right font-medium">{{ t('adminUpstreamBilling.accounts.waived') }}</th>
-                  <th class="px-3 py-2 text-left font-medium">{{ t('adminUpstreamBilling.accounts.conclusion') }}</th>
+                  <th class="px-3 py-2 text-right font-medium">{{ t('adminUpstreamBilling.accounts.siteRequests') }}</th>
+                  <th class="px-3 py-2 text-right font-medium">{{ t('adminUpstreamBilling.accounts.userCharged') }}</th>
+                  <th class="px-3 py-2 text-right font-medium">{{ t('adminUpstreamBilling.accounts.upstreamCharged') }}</th>
+                  <th class="px-3 py-2 text-right font-medium">{{ t('adminUpstreamBilling.accounts.margin') }}</th>
+                  <th class="px-3 py-2 text-right font-medium">{{ t('adminUpstreamBilling.accounts.loss') }}</th>
+                  <th class="px-3 py-2 text-right font-medium text-gray-400">{{ t('adminUpstreamBilling.accounts.keyBillColumn') }}</th>
                 </tr>
               </thead>
               <tbody>
-                <template v-for="d in a.days" :key="d.date">
-                  <tr class="border-t border-gray-100 align-top dark:border-dark-700">
-                    <td class="whitespace-nowrap px-3 py-2 tabular-nums text-gray-700 dark:text-dark-300">{{ d.date.slice(5) }}</td>
-                    <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums">{{ formatMoney(d.charged) }}</td>
-                    <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums">{{ formatMoney(d.shouldPay) }}</td>
-                    <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums" :class="d.overcharge > 0.005 ? 'text-red-600 dark:text-red-400' : 'text-gray-500 dark:text-dark-400'">{{ signedMoney(d.diff) }}</td>
-                    <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums text-gray-600 dark:text-dark-300">{{ d.waivedRequests ? formatMoney(d.waivedUpstream) : '—' }}</td>
-                    <td class="whitespace-nowrap px-3 py-2">
-                      <span class="inline-flex items-center gap-1.5 text-xs font-medium" :class="verdictStyle(d.verdict).text">
-                        <span class="h-1.5 w-1.5 rounded-full" :class="verdictStyle(d.verdict).dot"></span>
-                        {{ t(`adminUpstreamBilling.verdict.${d.verdict}`) }}
-                      </span>
-                    </td>
-                  </tr>
-                  <tr v-if="d.verdict !== 'ok' && d.verdict !== 'partial' && d.message && d.message !== '一致'">
-                    <td colspan="6" class="px-3 pb-2.5 pt-0 text-xs leading-relaxed text-gray-500 dark:text-dark-400">{{ d.message }}</td>
-                  </tr>
-                </template>
+                <tr v-for="d in a.days" :key="d.date" class="border-t border-gray-100 align-top dark:border-dark-700">
+                  <td class="whitespace-nowrap px-3 py-2 tabular-nums text-gray-700 dark:text-dark-300">{{ d.date.slice(5) }}</td>
+                  <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums">{{ d.requests.toLocaleString() }}</td>
+                  <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums">{{ formatMoney(d.userCharged) }}</td>
+                  <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums">{{ formatMoney(d.upstreamCharged) }}</td>
+                  <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums" :class="d.margin < 0 ? 'text-red-600 dark:text-red-400' : 'text-gray-600 dark:text-dark-300'">{{ signedMoney(d.margin) }}</td>
+                  <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums" :class="d.lossAmount > 0.005 ? 'text-amber-700 dark:text-amber-300' : 'text-gray-400 dark:text-dark-500'">
+                    {{ d.lossRequests ? `${formatMoney(d.lossAmount)} · ${t('adminUpstreamBilling.accounts.requestCount', { count: d.lossRequests.toLocaleString() })}` : '—' }}
+                  </td>
+                  <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums text-gray-400 dark:text-dark-500">{{ d.keyBillActual == null ? '—' : formatMoney(d.keyBillActual) }}</td>
+                </tr>
               </tbody>
             </table>
           </div>
@@ -445,10 +446,11 @@ import type {
   AutoPauseProbeStatus,
   ClientDisconnectBillingPolicy,
   UpstreamBillingAnomaly,
+  SiteRequestReconciliation,
   UpstreamBillingAnomalySummary,
   UpstreamBillingReconciliation
 } from '@/api/admin/upstreamBilling'
-import { buildAccountViews, formatMoney, needsAttention, rateByAccount, signedMoney, type AccountView, type Verdict } from './model'
+import { buildAccountViews, buildSiteViews, formatMoney, rateByAccount, signedMoney, siteRateByAccount, type AccountView, type SiteUpstreamView } from './model'
 import { allAnomalyColumns, anomalyColumns, anomalyValue, defaultColumns, moneyColumns, visibleAnomalyColumns, type AnomalyColumn } from './anomalyColumns'
 
 type StatusFilter = 'open' | 'disputed' | 'resolved' | 'ignored' | 'all'
@@ -497,6 +499,7 @@ const today = new Date()
 const weekStart = new Date(today)
 weekStart.setDate(today.getDate() - 6)
 const range = ref({ start_date: ymd(weekStart), end_date: ymd(today) })
+const lifetime = ref<number | null>(null)
 const loading = ref(true)
 const running = ref(false)
 const anomaliesLoading = ref(true)
@@ -532,11 +535,18 @@ let overviewRequest = 0
 let anomaliesRequest = 0
 
 const accounts = computed<AccountView[]>(() => buildAccountViews(reconciliations.value))
+const siteRows = ref<SiteRequestReconciliation[]>([])
+const siteViews = computed<SiteUpstreamView[]>(() => buildSiteViews(siteRows.value))
+const balances = computed(() => new Map(accounts.value.map((a) => [a.accountId, a.balance])))
+function balanceOf(accountId: number) {
+  return balances.value.get(accountId) ?? null
+}
 const lastChecked = computed(() => accounts.value.reduce<string | null>((l, a) => (a.checkedAt && (!l || a.checkedAt > l) ? a.checkedAt : l), null))
 
 const accountOptions = computed(() => {
   const map = new Map<number, string>()
-  for (const a of accounts.value) map.set(a.accountId, a.name)
+  for (const a of siteViews.value) map.set(a.accountId, a.name)
+  for (const a of accounts.value) if (!map.has(a.accountId)) map.set(a.accountId, a.name)
   for (const s of summary.value) if (!map.has(s.account_id)) map.set(s.account_id, s.account_name || `#${s.account_id}`)
   return [...map].map(([id, name]) => ({ id, name }))
 })
@@ -547,40 +557,47 @@ function accountName(id: number) {
 
 const stats = computed(() => {
   const ready = !loading.value && !overviewFailed.value
-  const sum = (f: (a: AccountView) => number) => accounts.value.reduce((acc, a) => acc + f(a), 0)
-  const overcharge = sum((a) => a.overcharge)
-  const waived = sum((a) => a.waivedUpstream)
-  const waivedCount = sum((a) => a.waivedRequests)
-  const cut = sum((a) => a.cutRequests)
-  const attention = accounts.value.filter((a) => needsAttention(a.verdict)).length
+  const sum = (f: (a: SiteUpstreamView) => number) => siteViews.value.reduce((acc, a) => acc + f(a), 0)
+  const userCharged = sum((a) => a.userCharged)
+  const upstreamCharged = sum((a) => a.upstreamCharged)
+  const margin = userCharged - upstreamCharged
+  const loss = sum((a) => a.lossAmount)
+  const lossCount = sum((a) => a.lossRequests)
   return [
     {
-      key: 'overcharge',
-      label: t('adminUpstreamBilling.stats.overcharge'),
-      value: ready ? formatMoney(overcharge) : '—',
-      hint: t('adminUpstreamBilling.stats.overchargeHint'),
-      valueClass: ready && overcharge > 0.005 ? 'text-red-600 dark:text-red-400' : 'text-gray-900 dark:text-white'
-    },
-    {
-      key: 'waived',
-      label: t('adminUpstreamBilling.stats.waived'),
-      value: ready ? formatMoney(waived) : '—',
-      hint: t('adminUpstreamBilling.stats.waivedHint', { count: waivedCount.toLocaleString() }),
+      key: 'userCharged',
+      label: t('adminUpstreamBilling.stats.userCharged'),
+      value: ready ? formatMoney(userCharged) : '—',
+      hint: t('adminUpstreamBilling.stats.userChargedHint', { count: sum((a) => a.requests).toLocaleString() }),
       valueClass: 'text-gray-900 dark:text-white'
     },
     {
-      key: 'cut',
-      label: t('adminUpstreamBilling.stats.cut'),
-      value: ready ? cut.toLocaleString() : '—',
-      hint: t('adminUpstreamBilling.stats.cutHint'),
-      valueClass: ready && cut > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-gray-900 dark:text-white'
+      key: 'upstreamCharged',
+      label: t('adminUpstreamBilling.stats.upstreamCharged'),
+      value: ready ? formatMoney(upstreamCharged) : '—',
+      hint: t('adminUpstreamBilling.stats.upstreamChargedHint'),
+      valueClass: 'text-gray-900 dark:text-white'
     },
     {
-      key: 'attention',
-      label: t('adminUpstreamBilling.stats.attention'),
-      value: ready ? String(attention) : '—',
-      hint: t('adminUpstreamBilling.stats.attentionHint', { total: accounts.value.length }),
-      valueClass: attention > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-gray-900 dark:text-white'
+      key: 'margin',
+      label: t('adminUpstreamBilling.stats.margin'),
+      value: ready ? signedMoney(margin) : '—',
+      hint: t('adminUpstreamBilling.stats.marginHint'),
+      valueClass: ready && margin < 0 ? 'text-red-600 dark:text-red-400' : 'text-gray-900 dark:text-white'
+    },
+    {
+      key: 'loss',
+      label: t('adminUpstreamBilling.stats.loss'),
+      value: ready ? formatMoney(loss) : '—',
+      hint: t('adminUpstreamBilling.stats.lossHint', { count: lossCount.toLocaleString() }),
+      valueClass: ready && loss > 0.005 ? 'text-amber-600 dark:text-amber-400' : 'text-gray-900 dark:text-white'
+    },
+    {
+      key: 'lifetime',
+      label: t('adminUpstreamBilling.stats.lifetime'),
+      value: formatMoney(lifetime.value),
+      hint: t('adminUpstreamBilling.stats.lifetimeHint'),
+      valueClass: 'text-gray-900 dark:text-white'
     },
     {
       key: 'paused',
@@ -591,18 +608,6 @@ const stats = computed(() => {
     }
   ]
 })
-
-const VERDICT_STYLES: Record<Verdict, { pill: string; dot: string; cell: string; text: string }> = {
-  ok: { pill: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300', dot: 'bg-emerald-500', cell: 'bg-emerald-400/80', text: 'text-emerald-600 dark:text-emerald-400' },
-  mismatch: { pill: 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300', dot: 'bg-amber-500', cell: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400' },
-  noLocal: { pill: 'bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-300', dot: 'bg-red-500', cell: 'bg-red-400', text: 'text-red-600 dark:text-red-400' },
-  partial: { pill: 'bg-sky-50 text-sky-700 dark:bg-sky-500/10 dark:text-sky-300', dot: 'bg-sky-500', cell: 'bg-sky-200 dark:bg-sky-500/40', text: 'text-sky-600 dark:text-sky-400' },
-  noData: { pill: 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-dark-300', dot: 'bg-gray-400', cell: 'bg-gray-200 dark:bg-dark-600', text: 'text-gray-500' }
-}
-
-function verdictStyle(v: Verdict) {
-  return VERDICT_STYLES[v]
-}
 
 function shortTime(v: string | null) {
   if (!v) return '—'
@@ -630,7 +635,11 @@ function kindLabel(kind: string) {
   return kind in KIND_DOTS ? t(`adminUpstreamBilling.kind.${kind}`) : kind
 }
 
-const accountRates = computed(() => rateByAccount(reconciliations.value))
+const accountRates = computed(() => {
+  const rates = rateByAccount(reconciliations.value)
+  for (const [id, rate] of siteRateByAccount(siteRows.value)) rates.set(id, rate)
+  return rates
+})
 
 function cell(a: UpstreamBillingAnomaly, key: AnomalyColumn, forCsv = false) {
   const value = anomalyValue(a, key, accountRates.value.get(a.account_id))
@@ -768,13 +777,15 @@ async function loadOverview() {
   loading.value = true
   overviewFailed.value = false
   try {
-    const [recs, sum, pausedList] = await Promise.all([
+    const [recs, sum, pausedList, site] = await Promise.all([
       adminAPI.upstreamBilling.listReconciliations(range.value),
       adminAPI.upstreamBilling.summarizeAnomalies(range.value),
-      adminAPI.upstreamBilling.listAutoPause()
+      adminAPI.upstreamBilling.listAutoPause(),
+      adminAPI.upstreamBilling.listSiteRequests(range.value)
     ])
     if (request !== overviewRequest) return
     reconciliations.value = recs
+    siteRows.value = site
     summary.value = sum
     paused.value = pausedList
   } catch (err) {
@@ -790,10 +801,22 @@ async function loadAll() {
   await Promise.all([loadOverview(), reloadAnomalies()])
 }
 
+// 累计为用户免扣：全部台账记录的少收金额（用户侧金额），不受日期筛选影响。
+async function loadLifetime() {
+  try {
+    const totals = await adminAPI.upstreamBilling.summarizeAnomalies({})
+    lifetime.value = totals.reduce((sum, row) => sum + row.waived_downstream_cost, 0)
+  } catch (err) {
+    lifetime.value = null
+    appStore.showError(errorMessage(err))
+  }
+}
+
 function setRange(dates: { startDate: string; endDate: string }) {
   if (!dates.startDate || !dates.endDate || dates.endDate < dates.startDate) return
   range.value = { start_date: dates.startDate, end_date: dates.endDate }
   reconciliations.value = []
+  siteRows.value = []
   expanded.clear()
   void loadAll()
 }
@@ -945,5 +968,5 @@ function exportCsv() {
   URL.revokeObjectURL(url)
 }
 
-onMounted(() => loadAll())
+onMounted(() => Promise.all([loadAll(), loadLifetime()]))
 </script>

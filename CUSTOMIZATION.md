@@ -86,13 +86,18 @@ The admin page `/admin/upstream-billing` shows:
 
 - the anomaly ledger: requests the upstream likely metered but downstream was
   not charged, with estimated upstream cost, CSV export and dispute status;
-- daily reconciliation for sub2api-compatible upstreams whose upstream billing
-  probe succeeds. Local accounts sharing the same upstream base URL and API key
-  are merged into one upstream. Every amount uses the upstream billing basis
-  (standard cost × the upstream's daily rate): upstream charged, expected from
-  our usage records, overcharge, and the upstream cost of waived requests.
-  It runs hourly and on demand; the first run after an update recomputes the
-  last 30 days;
+- per-request reconciliation of this site, grouped by upstream (accounts
+  sharing the same upstream base URL and API key are merged): for every local
+  request, upstream cost = its standard cost × the upstream rate (from the
+  upstream billing probe, otherwise the local account multiplier), compared
+  with what that request charged the user. Totals, the difference, and requests
+  charged below their upstream cost are summed per day. Only this site's
+  requests count, so other sites sharing the same upstream key do not distort
+  the result;
+- the upstream key bill from `/v1/usage` (hourly and on demand; the first run
+  after an update recomputes 30 days) is shown only as a reference because it
+  covers every site using the key;
+- the lifetime total waived from users;
 - accounts currently auto-paused.
 
 ## Account auto pause and probe

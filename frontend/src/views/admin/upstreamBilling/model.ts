@@ -1,4 +1,4 @@
-import type { UpstreamBillingReconciliation } from '@/api/admin/upstreamBilling'
+import type { SiteRequestReconciliation, UpstreamBillingReconciliation } from '@/api/admin/upstreamBilling'
 
 // 所有金额统一为「上游计费口径」：上游标准成本 × 上游当天实际倍率，
 // 也就是上游从余额里实际扣掉的钱。上游倍率与本地约定一致，不再换算到本站售价。
@@ -151,6 +151,107 @@ export function rateByAccount(rows: UpstreamBillingReconciliation[]): Map<number
     if (rate == null) continue
     for (const id of r.member_account_ids?.length ? r.member_account_ids : [r.account_id]) {
       if (!out.has(id)) out.set(id, rate)
+    }
+  }
+  return out
+}
+
+// ---- 本站请求逐条对账 ----
+
+export interface SiteDayView {
+  date: string
+  requests: number
+  userCharged: number
+  upstreamCharged: number
+  margin: number
+  lossRequests: number
+  lossAmount: number
+  waivedRequests: number
+  waivedUserAmount: number
+  cutRequests: number
+  keyBillActual: number | null
+  keyBillRequests: number | null
+}
+
+export interface SiteUpstreamView {
+  accountId: number
+  memberIds: number[]
+  name: string
+  rate: number
+  rateSource: string
+  requests: number
+  userCharged: number
+  upstreamCharged: number
+  margin: number
+  lossRequests: number
+  lossAmount: number
+  waivedRequests: number
+  waivedUserAmount: number
+  cutRequests: number
+  /** 已拉取到上游 key 账单的日期合计（参考）；一天都没有时为 null */
+  keyBillActual: number | null
+  keyBillRequests: number | null
+  keyBillDays: number
+  days: SiteDayView[]
+}
+
+/** 每个上游一张卡片：本站请求逐条累计的上游扣额 vs 用户扣款。 */
+export function buildSiteViews(rows: SiteRequestReconciliation[]): SiteUpstreamView[] {
+  const groups = new Map<number, SiteRequestReconciliation[]>()
+  for (const r of rows) {
+    const list = groups.get(r.account_id) ?? []
+    list.push(r)
+    groups.set(r.account_id, list)
+  }
+  const views: SiteUpstreamView[] = []
+  for (const [accountId, list] of groups) {
+    const sorted = [...list].sort((a, b) => b.usage_date.localeCompare(a.usage_date))
+    const days: SiteDayView[] = sorted.map((r) => ({
+      date: r.usage_date,
+      requests: r.requests,
+      userCharged: r.user_charged,
+      upstreamCharged: r.upstream_charged,
+      margin: r.margin,
+      lossRequests: r.loss_requests,
+      lossAmount: r.loss_amount,
+      waivedRequests: r.waived_requests,
+      waivedUserAmount: r.waived_user_amount,
+      cutRequests: r.cut_requests,
+      keyBillActual: r.key_bill_actual ?? null,
+      keyBillRequests: r.key_bill_requests ?? null
+    }))
+    const sum = (f: (d: SiteDayView) => number) => days.reduce((acc, d) => acc + f(d), 0)
+    const billed = days.filter((d) => d.keyBillActual != null)
+    views.push({
+      accountId,
+      memberIds: [...(sorted[0]?.member_account_ids?.length ? sorted[0].member_account_ids : [accountId])],
+      name: sorted[0]?.account_name || `#${accountId}`,
+      rate: sorted[0]?.rate ?? 1,
+      rateSource: sorted[0]?.rate_source ?? '',
+      requests: sum((d) => d.requests),
+      userCharged: sum((d) => d.userCharged),
+      upstreamCharged: sum((d) => d.upstreamCharged),
+      margin: sum((d) => d.margin),
+      lossRequests: sum((d) => d.lossRequests),
+      lossAmount: sum((d) => d.lossAmount),
+      waivedRequests: sum((d) => d.waivedRequests),
+      waivedUserAmount: sum((d) => d.waivedUserAmount),
+      cutRequests: sum((d) => d.cutRequests),
+      keyBillActual: billed.length ? billed.reduce((acc, d) => acc + (d.keyBillActual ?? 0), 0) : null,
+      keyBillRequests: billed.length ? billed.reduce((acc, d) => acc + (d.keyBillRequests ?? 0), 0) : null,
+      keyBillDays: billed.length,
+      days
+    })
+  }
+  return views.sort((a, b) => b.lossAmount - a.lossAmount || b.upstreamCharged - a.upstreamCharged || a.accountId - b.accountId)
+}
+
+/** 本站每个账号对应的上游倍率（用于把单笔请求标准成本换算为上游扣额）。 */
+export function siteRateByAccount(rows: SiteRequestReconciliation[]): Map<number, number> {
+  const out = new Map<number, number>()
+  for (const r of rows) {
+    for (const id of r.member_account_ids?.length ? r.member_account_ids : [r.account_id]) {
+      if (!out.has(id)) out.set(id, r.rate)
     }
   }
   return out

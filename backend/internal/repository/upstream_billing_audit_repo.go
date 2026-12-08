@@ -346,3 +346,53 @@ func (r *upstreamBillingAuditRepository) ListReconciliations(ctx context.Context
 	}
 	return out, rows.Err()
 }
+
+// SiteRequestDailyUsage 按本站每一条请求累计：上游扣额 = 该请求标准成本 × 所属上游倍率，
+// 与该请求实际向用户扣款逐条比较。只统计本站记录的请求，不受共用同一上游 key 的其他站点影响。
+func (r *upstreamBillingAuditRepository) SiteRequestDailyUsage(ctx context.Context, accountIDs []int64, rates []float64, start, end time.Time, tz string) ([]service.SiteRequestUsageRow, error) {
+	if len(accountIDs) == 0 || len(accountIDs) != len(rates) {
+		return []service.SiteRequestUsageRow{}, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		WITH rate AS (
+			SELECT * FROM unnest($1::bigint[], $2::float8[]) AS t(account_id, rate)
+		), u AS (
+			SELECT l.account_id, to_char(l.created_at AT TIME ZONE $5::text, 'YYYY-MM-DD') AS d,
+				COUNT(*) AS req,
+				COALESCE(SUM(l.actual_cost), 0) AS user_charged,
+				COALESCE(SUM(l.total_cost * rate.rate), 0) AS upstream_charged,
+				COUNT(*) FILTER (WHERE l.actual_cost < l.total_cost * rate.rate - 1e-9) AS loss_req,
+				COALESCE(SUM(l.total_cost * rate.rate - l.actual_cost) FILTER (WHERE l.actual_cost < l.total_cost * rate.rate - 1e-9), 0) AS loss_amount
+			FROM usage_logs l JOIN rate ON rate.account_id = l.account_id
+			WHERE l.created_at >= $3 AND l.created_at < $4
+			GROUP BY 1, 2
+		), a AS (
+			SELECT x.account_id, to_char(x.created_at AT TIME ZONE $5::text, 'YYYY-MM-DD') AS d,
+				COUNT(*) FILTER (WHERE x.waived_downstream_cost > 0) AS waived_req,
+				COALESCE(SUM(x.waived_downstream_cost), 0) AS waived_user,
+				COUNT(*) FILTER (WHERE x.kind = $6::varchar) AS cut_req
+			FROM upstream_billing_anomalies x JOIN rate ON rate.account_id = x.account_id
+			WHERE x.created_at >= $3 AND x.created_at < $4
+			GROUP BY 1, 2
+		)
+		SELECT COALESCE(u.account_id, a.account_id), COALESCE(u.d, a.d),
+			COALESCE(u.req, 0), COALESCE(u.user_charged, 0), COALESCE(u.upstream_charged, 0),
+			COALESCE(u.loss_req, 0), COALESCE(u.loss_amount, 0),
+			COALESCE(a.waived_req, 0), COALESCE(a.waived_user, 0), COALESCE(a.cut_req, 0)
+		FROM u FULL OUTER JOIN a ON a.account_id = u.account_id AND a.d = u.d`,
+		pq.Array(accountIDs), pq.Array(rates), start, end, tz, service.UpstreamAnomalyCutWithoutUsage)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []service.SiteRequestUsageRow{}
+	for rows.Next() {
+		var x service.SiteRequestUsageRow
+		if err := rows.Scan(&x.AccountID, &x.UsageDate, &x.Requests, &x.UserCharged, &x.UpstreamCharged,
+			&x.LossRequests, &x.LossAmount, &x.WaivedRequests, &x.WaivedUserAmount, &x.CutRequests); err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}

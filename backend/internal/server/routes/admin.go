@@ -781,6 +781,7 @@ func registerUpstreamBillingAuditRoutes(admin *gin.RouterGroup, h *handler.Handl
 		g.GET("/anomalies/summary", h.Admin.UpstreamBillingAudit.SummarizeAnomalies)
 		g.POST("/anomalies/status", h.Admin.UpstreamBillingAudit.UpdateAnomalyStatus)
 		g.GET("/reconciliations", h.Admin.UpstreamBillingAudit.ListReconciliations)
+		g.GET("/site-requests", h.Admin.UpstreamBillingAudit.SiteRequests)
 		g.POST("/reconcile", h.Admin.UpstreamBillingAudit.RunReconcile)
 		g.GET("/auto-pause", h.Admin.UpstreamBillingAudit.AutoPauseStatuses)
 	}

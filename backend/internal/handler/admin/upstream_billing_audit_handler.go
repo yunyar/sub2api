@@ -202,6 +202,23 @@ func (h *UpstreamBillingAuditHandler) ListReconciliations(c *gin.Context) {
 	response.Success(c, items)
 }
 
+// SiteRequests GET /admin/upstream-billing/site-requests
+// 按本站请求逐条累计的上游扣额与用户扣款（按上游、按天）。
+func (h *UpstreamBillingAuditHandler) SiteRequests(c *gin.Context) {
+	start := strings.TrimSpace(c.Query("start_date"))
+	end := strings.TrimSpace(c.Query("end_date"))
+	if start == "" || end == "" {
+		response.BadRequest(c, "start_date and end_date are required")
+		return
+	}
+	items, err := h.audit.SiteRequestReconciliation(c.Request.Context(), start, end)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, items)
+}
+
 type runReconcileRequest struct {
 	AccountID int64 `json:"account_id"`
 	Days      int   `json:"days"`

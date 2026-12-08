@@ -180,6 +180,7 @@ type UpstreamBillingAuditRepository interface {
 	LocalDailyUsage(ctx context.Context, accountIDs []int64, start, end time.Time, tz string) ([]UpstreamLocalDailyUsage, error)
 	UpsertReconciliation(ctx context.Context, r *UpstreamBillingReconciliation) error
 	DeleteReconciliations(ctx context.Context, accountIDs []int64) error
+	SiteRequestDailyUsage(ctx context.Context, accountIDs []int64, rates []float64, start, end time.Time, tz string) ([]SiteRequestUsageRow, error)
 	ListReconciliations(ctx context.Context, f UpstreamBillingReconciliationFilter) ([]UpstreamBillingReconciliation, error)
 }
 

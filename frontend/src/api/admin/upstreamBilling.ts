@@ -140,6 +140,33 @@ export async function updateAnomalyStatus(ids: number[], status: string, note = 
   return data
 }
 
+/** 本站请求逐条累计：每条请求的上游扣额（标准成本 × 上游倍率）与用户扣款的对比，按上游、按天。 */
+export interface SiteRequestReconciliation {
+  account_id: number
+  member_account_ids: number[]
+  account_name: string
+  usage_date: string
+  rate: number
+  rate_source: 'upstream_probe' | 'account_multiplier' | string
+  requests: number
+  user_charged: number
+  upstream_charged: number
+  margin: number
+  loss_requests: number
+  loss_amount: number
+  waived_requests: number
+  waived_user_amount: number
+  cut_requests: number
+  /** 上游整个 key 当天的账单，仅供参考：共用该 key 的其他站点也包含在内 */
+  key_bill_actual?: number
+  key_bill_requests?: number
+}
+
+export async function listSiteRequests(params: { start_date: string; end_date: string }): Promise<SiteRequestReconciliation[]> {
+  const { data } = await apiClient.get<SiteRequestReconciliation[]>('/admin/upstream-billing/site-requests', { params })
+  return data || []
+}
+
 export async function listReconciliations(params: { account_id?: number; start_date?: string; end_date?: string; only_issue?: boolean }): Promise<UpstreamBillingReconciliation[]> {
   const { data } = await apiClient.get<UpstreamBillingReconciliation[]>('/admin/upstream-billing/reconciliations', { params })
   return data || []
@@ -162,6 +189,7 @@ export const upstreamBillingAPI = {
   summarizeAnomalies,
   updateAnomalyStatus,
   listReconciliations,
+  listSiteRequests,
   runReconcile,
   listAutoPause
 }

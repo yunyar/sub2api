@@ -7,6 +7,7 @@ import type { UpstreamBillingAnomaly } from '@/api/admin/upstreamBilling'
 const api = vi.hoisted(() => ({
   listAnomalies: vi.fn(),
   listReconciliations: vi.fn().mockResolvedValue([]),
+  listSiteRequests: vi.fn().mockResolvedValue([]),
   summarizeAnomalies: vi.fn().mockResolvedValue([]),
   listAutoPause: vi.fn().mockResolvedValue([]),
   updateAnomalyStatus: vi.fn().mockResolvedValue({ updated: 1 })
@@ -85,22 +86,27 @@ describe('UpstreamBillingPanel', () => {
     expect(ids).toEqual(rows.map(r => r.id))
   })
 
-  it('shows overcharge and waivers on the same upstream basis and reloads by date', async () => {
-    api.listReconciliations.mockResolvedValue([{
-      account_id: 166, account_name: 'claude-ccmax', usage_date: '2026-12-07', upstream_requests: 158037, upstream_cost: 13126.03,
-      upstream_actual_cost: 10500.83, local_requests: 155598, local_cost: 12342.85, local_waived_requests: 323, local_waived_cost: 111.51,
-      anomaly_requests: 323, cut_requests: 2100, observed_rate: 0.8, upstream_rate: 0.8, cost_diff: 0, request_diff: 0, overcharge_estimate: 0,
-      status: 'mismatch', message: '', checked_at: '2026-12-08T01:00:00Z'
+  it('reconciles this site request by request and keeps the lifetime waiver total', async () => {
+    api.summarizeAnomalies.mockImplementation(async (q) => [{ waived_downstream_cost: q.start_date ? 12 : 1086.38 }])
+    api.listSiteRequests.mockResolvedValue([{
+      account_id: 166, member_account_ids: [166], account_name: 'claude-ccmax', usage_date: '2026-12-07', rate: 0.8, rate_source: 'upstream_probe',
+      requests: 155598, user_charged: 98207.5, upstream_charged: 9874.28, margin: 88333.22, loss_requests: 74, loss_amount: 21.27,
+      waived_requests: 14, waived_user_amount: 548.1, cut_requests: 0, key_bill_actual: 10500.83, key_bill_requests: 158037
     }])
     const wrapper = await mountPanel()
-    expect(wrapper.text()).toContain('$626.55')
-    expect(wrapper.text()).toContain('$89.21')
-    expect(wrapper.text()).toContain('2,100')
+    await wrapper.findAll('button').find((button) => button.text() === 'adminUpstreamBilling.views.accounts')!.trigger('click')
+    const text = wrapper.text()
+    expect(text).toContain('$98,207.50')
+    expect(text).toContain('$9,874.28')
+    expect(text).toContain('+$88,333.22')
+    expect(text).toContain('$21.27')
+    expect(text).toContain('$1,086.38')
     wrapper.findComponent({ name: 'DateRangePicker' }).vm.$emit('change', { startDate: '2026-12-02', endDate: '2026-12-02' })
     await flushPromises()
-    expect(api.summarizeAnomalies).toHaveBeenLastCalledWith({ start_date: '2026-12-02', end_date: '2026-12-02' })
-    expect(api.listReconciliations).toHaveBeenLastCalledWith({ start_date: '2026-12-02', end_date: '2026-12-02' })
-    api.listReconciliations.mockResolvedValue([])
+    expect(api.listSiteRequests).toHaveBeenLastCalledWith({ start_date: '2026-12-02', end_date: '2026-12-02' })
+    expect(api.summarizeAnomalies).toHaveBeenCalledWith({})
+    api.listSiteRequests.mockResolvedValue([])
+    api.summarizeAnomalies.mockResolvedValue([])
   })
   it('persists a chosen column and exports only the selected fields', async () => {
     localStorage.clear()
