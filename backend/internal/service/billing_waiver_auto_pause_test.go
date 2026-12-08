@@ -91,16 +91,22 @@ func TestClientDisconnectBillingPolicy(t *testing.T) {
 	repo := &panelRateLimitSettingRepo{}
 	cfg := &config.Config{Gateway: config.GatewayConfig{BillIncompleteStreamWithoutContent: true}}
 	settings := NewSettingService(repo, cfg)
-	gateway := &GatewayService{cfg: cfg, settingService: settings}
 
+	// 数据库没有保存策略时回退到配置默认值（与结算路径一致）。
+	waiveBeforeContent := func() bool {
+		if policy := settings.clientDisconnectBillingPolicy(ctx); policy != nil {
+			return policy.WaiveBeforeContent
+		}
+		return defaultClientDisconnectBillingPolicy(cfg).WaiveBeforeContent
+	}
 	defaults, err := settings.GetClientDisconnectBillingPolicy(ctx)
 	require.NoError(t, err)
 	require.Equal(t, ClientDisconnectBillingPolicy{WaiveUnverifiedOutput: true}, defaults)
-	require.False(t, gateway.waiveDisconnectBeforeContent(ctx))
+	require.False(t, waiveBeforeContent())
 
 	saved := ClientDisconnectBillingPolicy{WaiveBeforeContent: true, WaiveVerifiedOutput: true}
 	require.NoError(t, settings.SetClientDisconnectBillingPolicy(ctx, saved))
-	require.True(t, gateway.waiveDisconnectBeforeContent(ctx))
+	require.True(t, waiveBeforeContent())
 	loaded := NewSettingService(repo, cfg).clientDisconnectBillingPolicy(ctx)
 	require.Equal(t, &saved, loaded)
 

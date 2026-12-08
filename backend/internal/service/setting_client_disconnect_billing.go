@@ -106,10 +106,3 @@ func (s *SettingService) UseTimedDisconnectBilling(ctx context.Context) bool {
 	policy := s.clientDisconnectBillingPolicy(ctx)
 	return policy == nil || !policy.UseLegacyRules
 }
-
-func (s *GatewayService) waiveDisconnectBeforeContent(ctx context.Context) bool {
-	if policy := s.settingService.clientDisconnectBillingPolicy(ctx); policy != nil {
-		return policy.WaiveBeforeContent
-	}
-	return defaultClientDisconnectBillingPolicy(s.cfg).WaiveBeforeContent
-}

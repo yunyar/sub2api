@@ -121,7 +121,8 @@ func TestUpstreamBillingAuditRepositoryWithPostgres(t *testing.T) {
 	require.Len(t, grouped, 1)
 	require.EqualValues(t, 1, grouped[0].CutRequests)
 	require.EqualValues(t, 1, grouped[0].WaivedRequests)
-	require.EqualValues(t, 2, grouped[0].AnomalyRequests)
+	// 已核实结算、无减免的计时记录仍算台账条目，但不算免扣请求。
+	require.EqualValues(t, 3, grouped[0].AnomalyRequests)
 	single, err := repo.LocalDailyUsage(ctx, []int64{170}, start, end, "Asia/Shanghai")
 	require.NoError(t, err)
 	require.EqualValues(t, 0, single[0].CutRequests)
