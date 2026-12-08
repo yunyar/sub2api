@@ -674,6 +674,7 @@ func writeGatewayErrorResponse(c *gin.Context, status int, errType, message stri
 
 // streamingResult 流式响应结果
 type streamingResult struct {
+	timing           *streamTiming
 	usage            *ClaudeUsage
 	firstTokenMs     *int
 	clientDisconnect bool // 客户端是否在流式传输过程中断开
@@ -723,6 +724,7 @@ func partialStreamUsageResult(c *gin.Context, resp *http.Response, streamResult 
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  streamResult.firstTokenMs,
 		ClientDisconnect:              streamResult.clientDisconnect,
+		disconnectTiming:              streamResult.timing,
 		DeliveredOutputTokens:         streamResult.deliveredOutputTokens,
 	}
 	if err != nil {
@@ -843,6 +845,8 @@ func sseEventNeedsJSONParse(eventName string, data []byte, useNoopDeltaKeepalive
 }
 
 func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, startTime time.Time, originalModel, mappedModel string, mimicClaudeCode bool) (result *streamingResult, err error) {
+	timing := newStreamTiming(c)
+	defer func() { timing.finish(result, c.Request.Context()) }()
 	var deliveredOutputTokens *int
 	defer func() {
 		if result != nil {
@@ -1204,12 +1208,24 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		}
 		for _, rest := range toolNameRestorer.flush() {
 			block := "event: content_block_delta\ndata: " + string(rest) + "\n\n"
-			_, _ = io.WriteString(w, reverseToolNamesIfPresentString(c, block))
+			if _, err := io.WriteString(w, reverseToolNamesIfPresentString(c, block)); err != nil {
+				timing.disconnect(time.Now(), err)
+				clientDisconnected = true
+				return
+			}
+			if err := pkghttputil.FlushGinWriter(w); err != nil {
+				timing.disconnect(time.Now(), err)
+				clientDisconnected = true
+				return
+			}
+			if timing != nil && billableStreamContent(string(rest)) {
+				timing.content(time.Now())
+			}
 		}
-		flusher.Flush()
 	}
 
-	markDisconnected := func() {
+	markDisconnected := func(err error) {
+		timing.disconnect(time.Now(), err)
 		clientDisconnected = true
 		logger.LegacyPrintf("service.gateway", "Client disconnected during streaming, continuing to drain upstream for billing")
 		// 不 break：客户端断开后仍需继续合并本事件及后续事件的 usage，
@@ -1222,11 +1238,22 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			return
 		}
 		if _, werr := io.WriteString(w, reverseToolNamesIfPresentString(c, block)); werr != nil {
-			markDisconnected()
+			markDisconnected(werr)
 			return
 		}
-		flusher.Flush()
+		if err := pkghttputil.FlushGinWriter(w); err != nil {
+			markDisconnected(err)
+			return
+		}
 		lastDataAt = time.Now()
+		if timing != nil {
+			for line := range strings.SplitSeq(block, "\n") {
+				if data, ok := extractAnthropicSSEDataLine(line); ok && billableStreamContent(data) {
+					timing.content(lastDataAt)
+					break
+				}
+			}
+		}
 		resetKeepaliveTimer()
 	}
 
@@ -1236,26 +1263,32 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			return
 		}
 		if _, werr := io.WriteString(w, prefix); werr != nil {
-			markDisconnected()
+			markDisconnected(werr)
 			return
 		}
 		if _, werr := w.Write(reverseToolNamesIfPresent(c, ev)); werr != nil {
-			markDisconnected()
+			markDisconnected(werr)
 			return
 		}
 		if _, werr := io.WriteString(w, "\n\n"); werr != nil {
-			markDisconnected()
+			markDisconnected(werr)
 			return
 		}
-		flusher.Flush()
+		if err := pkghttputil.FlushGinWriter(w); err != nil {
+			markDisconnected(err)
+			return
+		}
 		lastDataAt = time.Now()
+		if timing != nil && billableStreamContent(string(ev)) {
+			timing.content(lastDataAt)
+		}
 		resetKeepaliveTimer()
 	}
 
 	for {
-		if clientDisconnected && !contentDelivered && s.waiveDisconnectBeforeContent(ctx) {
+		if clientDisconnected && !contentDelivered && (timing != nil || s.waiveDisconnectBeforeContent(ctx)) {
 			// 客户端在收到任何内容前已经离开（例如首包等待超时）：不再为无人接收的
-			// 响应继续读取上游，也不向下游计费；已观测 usage 进入上游异常台账。
+			// 响应继续读取上游。已观测 usage 交由独立的结算规则处理。
 			logger.LegacyPrintf("service.gateway", "Client disconnected before any content was delivered, stop draining upstream: account=%d", account.ID)
 			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: true}, errClientGoneBeforeContent
 		}
@@ -1440,11 +1473,15 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				}
 			}
 			if _, werr := fmt.Fprint(w, keepaliveBlock); werr != nil {
+				timing.disconnect(time.Now(), werr)
 				clientDisconnected = true
 				logger.LegacyPrintf("service.gateway", "Client disconnected during keepalive ping, continuing to drain upstream for billing")
 				continue
 			}
-			flusher.Flush()
+			if err := pkghttputil.FlushGinWriter(w); err != nil {
+				markDisconnected(err)
+				continue
+			}
 			lastDataAt = time.Now()
 			resetKeepaliveTimer()
 		}

@@ -4,6 +4,7 @@ export default {
   },
   adminUpstreamBilling: {
     title: '上游扣费核对',
+    timing: { title: '断流结算凭证 v{v}', start: '网关接入', first: '首次写出有效内容', last: '最后写出有效内容', observed: '网关检测到断开', firstWait: '首段等待 / 上限', maxGap: '最长停顿 / 上限' },
     proof: {
       title: '核对凭证', identifiers: '请求信息', settlement: '本站结算', metering: '用量记录',
       pricing: '使用记录 #{id} · 倍率及减免前费用', multiplier: '本站计费倍率',
@@ -120,6 +121,10 @@ export default {
       count: '本次预览 {count} 条',
       fields: { time: '时间', model: '模型', reason: '情况', waived: '免扣金额', requestId: '本站请求号', charged: '本站实际计费', delivered: '网关确认写出 Token' },
       reasons: {
+        disconnect_timing_exceeded: '等待达到约定时限，本次全免',
+        disconnect_timing_review: '断开证据待核，本次暂免',
+        disconnect_timing_input_only: '时限内断开，仅计已核实的输入和缓存',
+        disconnect_timing_verified: '时限内断开，按已核实用量结算',
         waived_upstream_incomplete: '回复中途结束',
         waived_client_gone: '收到回复前断开',
         waived_unverified_usage: '回复途中断开，输出量无法核实',
@@ -130,15 +135,20 @@ export default {
     },
     policy: {
       title: '断流免扣设置',
-      scope: '适用于 Claude Messages 流式请求的客户断开记录。勾选后，该情形全额免扣。',
+      scope: 'Claude Messages 流式请求从本站接入起等待首段有效内容满 60 秒，或有效内容之间连续停顿满 45 秒，断开时本次全免。排队和重试计入等待，心跳不重置计时。',
+      legacy: '对新请求使用旧版勾选规则',
       waive_before_content: '尚未收到内容就断开',
       waive_unverified_output: '收到部分内容后断开，输出量无法核实',
       waive_verified_output: '断开前的输出量可核实',
-      effect: '取消前两项时仅计已记录的输入和缓存费用。设置适用于之后结算的请求，上游主动中断或报错仍免扣。',
+      effect: '新版对时限内有对端断开证据的请求，按核实的输入、缓存及已写出且可核实的输出结算。证据不足暂免待核，上游故障全免。历史减免按原记录保留。',
       retry: '重新加载',
       saved: '已保存断流免扣设置'
     },
     kind: {
+      disconnect_timing_exceeded: '等待达到约定时限，全额免扣',
+      disconnect_timing_review: '断开原因待核，暂免扣费',
+      disconnect_timing_input_only: '时限内断开，仅计输入和缓存',
+      disconnect_timing_verified: '时限内断开，按已核实用量结算',
       waived_upstream_incomplete: '上游中途断开，用户没收到完整回复',
       waived_client_gone: '网关写出内容前，下游连接断开',
       waived_unverified_usage: '客户中途断开，输出量无法核实',

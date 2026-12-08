@@ -32,6 +32,7 @@ func (h *UpstreamBillingAuditHandler) GetClientDisconnectBillingPolicy(c *gin.Co
 
 func (h *UpstreamBillingAuditHandler) SetClientDisconnectBillingPolicy(c *gin.Context) {
 	var req struct {
+		UseLegacyRules        bool  `json:"use_legacy_rules"`
 		WaiveBeforeContent    *bool `json:"waive_before_content" binding:"required"`
 		WaiveUnverifiedOutput *bool `json:"waive_unverified_output" binding:"required"`
 		WaiveVerifiedOutput   *bool `json:"waive_verified_output" binding:"required"`
@@ -41,6 +42,7 @@ func (h *UpstreamBillingAuditHandler) SetClientDisconnectBillingPolicy(c *gin.Co
 		return
 	}
 	policy := service.ClientDisconnectBillingPolicy{
+		UseLegacyRules:        req.UseLegacyRules,
 		WaiveBeforeContent:    *req.WaiveBeforeContent,
 		WaiveUnverifiedOutput: *req.WaiveUnverifiedOutput,
 		WaiveVerifiedOutput:   *req.WaiveVerifiedOutput,

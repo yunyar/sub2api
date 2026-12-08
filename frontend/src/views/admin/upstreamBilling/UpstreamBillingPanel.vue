@@ -311,6 +311,19 @@
     <BaseDialog :show="!!evidence" :title="t('adminUpstreamBilling.proof.title')" @close="evidence = null">
       <template v-if="evidence">
         <p class="mb-3 text-sm font-semibold">{{ kindLabel(evidence.kind) }}</p>
+        <section v-if="evidence.timing" class="border-t py-3 dark:border-dark-700">
+          <h4 class="mb-2 text-xs font-semibold text-gray-500">{{ t('adminUpstreamBilling.timing.title', { v: evidence.timing.version }) }}</h4>
+          <dl class="grid grid-cols-[minmax(6rem,1fr)_minmax(0,2fr)] gap-x-3 gap-y-1 text-sm">
+            <template v-for="key in (['start', 'first', 'last', 'observed'] as const)" :key="key">
+              <dt>{{ t(`adminUpstreamBilling.timing.${key}`) }}</dt>
+              <dd class="text-right tabular-nums [overflow-wrap:anywhere]">{{ evidence.timing[key] ? new Date(evidence.timing[key]!).toLocaleString(locale) : '—' }}</dd>
+            </template>
+            <dt>{{ t('adminUpstreamBilling.timing.firstWait') }}</dt>
+            <dd class="text-right tabular-nums">{{ evidence.timing.first_wait_ms ?? '—' }} / {{ evidence.timing.first_limit_ms }} ms</dd>
+            <dt>{{ t('adminUpstreamBilling.timing.maxGap') }}</dt>
+            <dd class="text-right tabular-nums">{{ evidence.timing.max_gap_ms }} / {{ evidence.timing.gap_limit_ms }} ms</dd>
+          </dl>
+        </section>
         <section v-for="group in evidenceGroups" :key="group.title" class="border-t py-3 dark:border-dark-700">
           <h4 class="mb-2 text-xs font-semibold text-gray-500">{{ t(group.title) }}</h4>
           <dl class="grid grid-cols-[minmax(6rem,1fr)_minmax(0,2fr)] gap-x-3 gap-y-1 text-sm">
@@ -399,7 +412,11 @@
       <form id="upstream-billing-policy" class="mt-4 space-y-3" @submit.prevent="savePolicy">
         <p v-if="policyLoading" class="text-sm text-gray-500 dark:text-dark-400" role="status">{{ t('common.loading') }}</p>
         <fieldset v-else-if="policy" class="divide-y divide-gray-100 dark:divide-dark-700" :disabled="policySaving">
-          <label v-for="key in policyOptions" :key="key" class="flex items-start gap-3 py-3">
+          <label class="flex items-start gap-3 py-3">
+            <input v-model="policy.use_legacy_rules" type="checkbox" class="mt-0.5 shrink-0 rounded" />
+            <span class="text-sm">{{ t('adminUpstreamBilling.policy.legacy') }}</span>
+          </label>
+          <label v-for="key in policy.use_legacy_rules ? policyOptions : []" :key="key" class="flex items-start gap-3 py-3">
             <input v-model="policy[key]" type="checkbox" class="mt-0.5 shrink-0 rounded" />
             <span class="text-sm text-gray-900 dark:text-dark-100">{{ t(`adminUpstreamBilling.policy.${key}`) }}</span>
           </label>
@@ -604,6 +621,10 @@ function shortTime(v: string | null) {
 }
 
 const KIND_DOTS: Record<string, string> = {
+  disconnect_timing_exceeded: 'bg-red-400',
+  disconnect_timing_review: 'bg-amber-400',
+  disconnect_timing_input_only: 'bg-sky-400',
+  disconnect_timing_verified: 'bg-emerald-400',
   waived_upstream_incomplete: 'bg-red-400',
   waived_client_gone: 'bg-amber-400',
   waived_unverified_usage: 'bg-amber-400',

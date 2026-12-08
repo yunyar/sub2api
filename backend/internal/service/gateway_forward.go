@@ -877,6 +877,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	var firstTokenMs *int
 	var clientDisconnect bool
 	var streamWaiveReason string
+	var timing *streamTiming
 	var deliveredOutputTokens *int
 	if reqStream {
 		writerSizeBeforeStream := c.Writer.Size()
@@ -902,6 +903,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		firstTokenMs = streamResult.firstTokenMs
 		clientDisconnect = streamResult.clientDisconnect
 		streamWaiveReason = completedStreamWaiveReason(streamResult)
+		timing = streamResult.timing
 		deliveredOutputTokens = streamResult.deliveredOutputTokens
 	} else {
 		usage, err = s.handleNonStreamingResponse(ctx, resp, c, account, originalModel, reqModel)
@@ -925,6 +927,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		ClientDisconnect:              clientDisconnect,
 		DownstreamBillingWaived:       streamWaiveReason != "",
 		DownstreamBillingWaiveReason:  streamWaiveReason,
+		disconnectTiming:              timing,
 		DeliveredOutputTokens:         deliveredOutputTokens,
 	}, nil
 }

@@ -202,8 +202,8 @@ func (r *upstreamBillingAuditRepository) LocalDailyUsage(ctx context.Context, ac
 			GROUP BY 1
 		), a AS (
 			SELECT to_char(created_at AT TIME ZONE $4::text, 'YYYY-MM-DD') AS d,
-				COUNT(*) FILTER (WHERE kind <> $5::varchar) AS waived_req,
-				COALESCE(SUM(estimated_upstream_cost) FILTER (WHERE kind <> $5::varchar),0) AS waived_cost,
+				COUNT(*) FILTER (WHERE kind <> $5::varchar AND (kind NOT IN ('disconnect_timing_verified','disconnect_timing_input_only') OR waived_downstream_cost > 0)) AS waived_req,
+				COALESCE(SUM(estimated_upstream_cost) FILTER (WHERE kind <> $5::varchar AND (kind NOT IN ('disconnect_timing_verified','disconnect_timing_input_only') OR waived_downstream_cost > 0)),0) AS waived_cost,
 				COUNT(*) AS anomaly_req, SUM(waived_downstream_cost) AS site_waived
 			FROM upstream_billing_anomalies
 			WHERE account_id = $1 AND created_at >= $2 AND created_at < $3

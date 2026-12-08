@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 	"net/http/httptest"
+	"syscall"
 	"testing"
 	"time"
 
@@ -16,6 +17,18 @@ type blockingOpsResponseWriter struct {
 	gin.ResponseWriter
 	writeStarted chan struct{}
 	writeRelease chan struct{}
+}
+
+type opsFailingFlush struct{ *httptest.ResponseRecorder }
+
+func (w *opsFailingFlush) FlushError() error { return syscall.EPIPE }
+
+func TestOpsCaptureWriterPreservesFlushError(t *testing.T) {
+	c, _ := gin.CreateTestContext(&opsFailingFlush{httptest.NewRecorder()})
+	w := acquireOpsCaptureWriter(c.Writer)
+	require.ErrorIs(t, w.FlushError(), syscall.EPIPE)
+	releaseOpsCaptureWriter(w)
+	require.Error(t, w.FlushError())
 }
 
 func (w *blockingOpsResponseWriter) WriteString(s string) (int, error) {

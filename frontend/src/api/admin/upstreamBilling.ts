@@ -14,6 +14,18 @@ export interface UpstreamBillingAnomaly {
   model: string
   kind: string
   detail: string
+  timing?: {
+    version: number
+    start?: string
+    first?: string
+    last?: string
+    observed: string
+    first_wait_ms?: number
+    max_gap_ms: number
+    first_limit_ms: number
+    gap_limit_ms: number
+    peer_close_on_write: boolean
+  }
   input_tokens: number
   output_tokens: number
   cache_creation_tokens: number
@@ -90,6 +102,7 @@ export interface AnomalyQuery {
 
 export interface ClientDisconnectBillingPolicy {
   waive_before_content: boolean
+  use_legacy_rules?: boolean
   waive_unverified_output: boolean
   waive_verified_output: boolean
 }

@@ -264,6 +264,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 	var firstTokenMs *int
 	var clientDisconnect bool
 	var streamWaiveReason string
+	var timing *streamTiming
 	var deliveredOutputTokens *int
 	if input.RequestStream {
 		streamResult, err := s.handleStreamingResponseAnthropicAPIKeyPassthrough(ctx, resp, c, account, input.StartTime, input.RequestModel)
@@ -279,6 +280,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		firstTokenMs = streamResult.firstTokenMs
 		clientDisconnect = streamResult.clientDisconnect
 		streamWaiveReason = completedStreamWaiveReason(streamResult)
+		timing = streamResult.timing
 		deliveredOutputTokens = streamResult.deliveredOutputTokens
 	} else {
 		usage, err = s.handleNonStreamingResponseAnthropicAPIKeyPassthrough(ctx, resp, c, account)
@@ -305,6 +307,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		ClientDisconnect:              clientDisconnect,
 		DownstreamBillingWaived:       streamWaiveReason != "",
 		DownstreamBillingWaiveReason:  streamWaiveReason,
+		disconnectTiming:              timing,
 		DeliveredOutputTokens:         deliveredOutputTokens,
 	}, nil
 }
@@ -396,6 +399,8 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	startTime time.Time,
 	model string,
 ) (result *streamingResult, err error) {
+	timing := newStreamTiming(c)
+	defer func() { timing.finish(result, c.Request.Context()) }()
 	var deliveredOutputTokens, pendingOutputTokens *int
 	var upstreamErrorEvent *sseStreamErrorEventError
 	defer func() {
@@ -430,7 +435,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	}
 
 	w := c.Writer
-	flusher, ok := w.(http.Flusher)
+	_, ok := w.(http.Flusher)
 	if !ok {
 		return nil, errors.New("streaming not supported")
 	}
@@ -528,10 +533,14 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	}
 	inPartialEvent := false
 	pendingContentEvent := false
+	pendingTimedContent := false
 	clientModel := compositeClientModel(ctx, "")
 
 	for {
-		if clientDisconnected && !contentDelivered && s.waiveDisconnectBeforeContent(ctx) {
+		if clientDisconnected && !contentDelivered && (timing != nil || s.waiveDisconnectBeforeContent(ctx)) {
+			if upstreamErrorEvent != nil {
+				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, upstreamErrorEvent
+			}
 			logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Client disconnected before any content was delivered, stop draining upstream: account=%d", account.ID)
 			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: true}, errClientGoneBeforeContent
 		}
@@ -543,7 +552,10 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			if !ok {
 				if !clientDisconnected {
 					// 兜底补刷，确保最后一个未以空行结尾的事件也能及时送达客户端。
-					flusher.Flush()
+					if err := pkghttputil.FlushGinWriter(w); err != nil {
+						timing.disconnect(time.Now(), err)
+						clientDisconnected = true
+					}
 				}
 				if upstreamErrorEvent != nil {
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: clientDisconnected}, upstreamErrorEvent
@@ -601,6 +613,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				}
 				if !clientDisconnected && anthropicSSEDataIsContent(trimmed) {
 					pendingContentEvent = true
+					pendingTimedContent = pendingTimedContent || (timing != nil && billableStreamContent(trimmed))
 				}
 			} else {
 				trimmed := strings.TrimSpace(line)
@@ -622,15 +635,28 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			if !clientDisconnected {
 				restored := reverseToolNamesIfPresentString(c, line)
 				if _, err := io.WriteString(w, restored); err != nil {
+					timing.disconnect(time.Now(), err)
 					clientDisconnected = true
 					logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
 				} else if _, err := io.WriteString(w, "\n"); err != nil {
+					timing.disconnect(time.Now(), err)
 					clientDisconnected = true
 					logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
 				} else if line == "" {
 					// 按 SSE 事件边界刷出，减少每行 flush 带来的 syscall 开销。
-					flusher.Flush()
+					if err := pkghttputil.FlushGinWriter(w); err != nil {
+						timing.disconnect(time.Now(), err)
+						clientDisconnected = true
+						if upstreamErrorEvent != nil {
+							return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, contentDelivered: contentDelivered, clientDisconnect: true}, upstreamErrorEvent
+						}
+						continue
+					}
 					lastDataAt = time.Now()
+					if pendingTimedContent {
+						timing.content(lastDataAt)
+						pendingTimedContent = false
+					}
 					resetKeepaliveTimer()
 					inPartialEvent = false
 					if pendingContentEvent {
@@ -679,11 +705,16 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				continue
 			}
 			if _, err := fmt.Fprint(w, "event: ping\ndata: {\"type\": \"ping\"}\n\n"); err != nil {
+				timing.disconnect(time.Now(), err)
 				clientDisconnected = true
 				logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Client disconnected during keepalive ping, continue draining upstream for usage: account=%d", account.ID)
 				continue
 			}
-			flusher.Flush()
+			if err := pkghttputil.FlushGinWriter(w); err != nil {
+				timing.disconnect(time.Now(), err)
+				clientDisconnected = true
+				continue
+			}
 			lastDataAt = time.Now()
 			resetKeepaliveTimer()
 		}

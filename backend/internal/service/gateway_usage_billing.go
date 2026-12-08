@@ -897,16 +897,20 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 
 	var billingPolicy *ClientDisconnectBillingPolicy
-	if result.ClientDisconnect {
+	if result.ClientDisconnect && result.disconnectTiming == nil {
 		billingPolicy = s.settingService.clientDisconnectBillingPolicy(ctx)
 	}
 	waiveReason, inputOnly := resolveStreamDisconnectBilling(s.cfg, result, billingPolicy)
+	auditReason := result.DownstreamBillingWaiveReason
+	if timing := result.disconnectTiming; timing != nil {
+		auditReason = timing.decision(result)
+	}
 	billedCost := cost
 	waivedCost := 0.0
 	if inputOnly {
 		billedCost = streamDisconnectInputCost(cost, multiplier)
 		if billedCost.ActualCost <= 0 {
-			waiveReason = result.DownstreamBillingWaiveReason
+			waiveReason = auditReason
 		} else {
 			waivedCost = usageLog.ActualCost - billedCost.ActualCost
 			usageLog.ActualCost = billedCost.ActualCost
@@ -964,8 +968,8 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
 		return billingErr
 	}
-	if applied && waivedCost > 0 {
-		s.recordWaivedUsageAnomaly(ctx, result, usageLog, account, result.DownstreamBillingWaiveReason, waivedCost)
+	if applied && (waivedCost > 0 || result.disconnectTiming != nil) {
+		s.recordWaivedUsageAnomaly(ctx, result, usageLog, account, auditReason, waivedCost)
 	}
 	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
 
@@ -973,6 +977,16 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 }
 
 func resolveStreamDisconnectBilling(cfg *config.Config, result *ForwardResult, policy *ClientDisconnectBillingPolicy) (waiveReason string, inputOnly bool) {
+	if timing := result.disconnectTiming; timing != nil && result.ClientDisconnect {
+		switch decision := timing.decision(result); decision {
+		case timingInputOnly:
+			return "", true
+		case timingVerified:
+			return "", false
+		default:
+			return decision, false
+		}
+	}
 	if result.DownstreamBillingWaived {
 		switch result.DownstreamBillingWaiveReason {
 		case StreamBillingWaiveClientGoneBeforeContent:

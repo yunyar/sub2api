@@ -3,6 +3,7 @@ export default {
     upstreamBilling: 'Upstream Billing Audit'
   },
   adminUpstreamBilling: {
+    timing: { title: 'Disconnect receipt v{v}', start: 'Gateway ingress', first: 'First content written', last: 'Last content written', observed: 'Disconnect observed', firstWait: 'First wait / limit', maxGap: 'Longest gap / limit' },
     proof: {
       title: 'Request evidence', identifiers: 'Request identifiers', settlement: 'Site billing', metering: 'Metered usage',
       pricing: 'Usage record #{id} · Costs before multiplier and waiver', multiplier: 'Site rate multiplier',
@@ -120,6 +121,10 @@ export default {
       count: '{count} record(s) in this preview',
       fields: { time: 'Time', model: 'Model', reason: 'Reason', waived: 'Amount waived', requestId: 'Site request ID', charged: 'Site charge', delivered: 'Output tokens confirmed written' },
       reasons: {
+        disconnect_timing_exceeded: 'Wait limit reached, charge waived',
+        disconnect_timing_review: 'Disconnect under review, charge held',
+        disconnect_timing_input_only: 'Disconnected within limits, verified input and cache only',
+        disconnect_timing_verified: 'Disconnected within limits, verified usage billed',
         waived_upstream_incomplete: 'Response ended early',
         waived_client_gone: 'Disconnected before receiving a response',
         waived_unverified_usage: 'Disconnected mid-response, output usage unverified',
@@ -130,15 +135,20 @@ export default {
     },
     policy: {
       title: 'Disconnect waivers',
-      scope: 'Applies to client disconnects on Claude Messages streams. Selected cases are waived in full.',
+      scope: 'Claude Messages streams qualify for a full disconnect waiver at 60 seconds from gateway ingress to first content or a 45-second content gap. Queueing and retries count. Heartbeats do not reset either timer.',
+      legacy: 'Use the previous waiver options for new requests',
       waive_before_content: 'Disconnected before any content arrived',
       waive_unverified_output: 'Disconnected after receiving some content, with unverified output usage',
       waive_verified_output: 'Disconnected with verified delivered output usage',
-      effect: 'Clearing either of the first two options bills only recorded input and cache usage. The policy applies to future billing. Upstream interruptions and errors are still waived.',
+      effect: 'Within both limits, a confirmed peer disconnect bills verified input, cache, and verified output written to the connection. Ambiguous disconnects are held for review. Upstream failures are waived. Historical waivers retain their original amounts.',
       retry: 'Reload',
       saved: 'Disconnect waiver settings saved'
     },
     kind: {
+      disconnect_timing_exceeded: 'Wait limit reached, charge waived',
+      disconnect_timing_review: 'Disconnect under review, charge held',
+      disconnect_timing_input_only: 'Within limits, input and cache only',
+      disconnect_timing_verified: 'Within limits, verified usage billed',
       waived_unverified_usage: 'Client disconnected; unverifiable output was waived',
       waived_verified_usage: 'Client disconnected; verified usage was waived',
       waived_upstream_incomplete: 'Upstream dropped mid-stream; user did not get a full reply',

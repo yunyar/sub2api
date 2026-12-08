@@ -103,6 +103,20 @@ func TestUpstreamBillingAuditRepositoryWithPostgres(t *testing.T) {
 	require.InDelta(t, est, daily[0].WaivedCost, 1e-6)
 	require.InDelta(t, 53.27, daily[0].SiteWaivedCost, 1e-6)
 
+	require.NoError(t, repo.InsertAnomaly(ctx, &service.UpstreamBillingAnomaly{
+		CreatedAt: day.Add(2 * time.Hour), AccountID: 170, RequestID: "client:new-timed-charge",
+		Kind: "disconnect_timing_verified", EstimatedUpstreamCost: &est, Status: service.UpstreamAnomalyStatusResolved,
+	}))
+	daily, err = repo.LocalDailyUsage(ctx, 170, start, end, "Asia/Shanghai")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, daily[0].WaivedRequests)
+	require.InDelta(t, 53.27, daily[0].SiteWaivedCost, 1e-6)
+	historical, _, err := repo.ListAnomalies(ctx, service.UpstreamBillingAnomalyFilter{RequestID: "client:a", Page: 1, PageSize: 1})
+	require.NoError(t, err)
+	require.Len(t, historical, 1)
+	require.InDelta(t, 53.27, historical[0].WaivedDownstreamCost, 1e-6)
+	require.Equal(t, "submitted to upstream", historical[0].Note)
+
 	rate, expected, bal := 0.73, 0.7, 268.87
 	rec := &service.UpstreamBillingReconciliation{
 		AccountID: 170, UsageDate: "2026-12-02", UpstreamRequests: 12303, UpstreamCost: 2659.97, UpstreamActualCost: 1942.69,

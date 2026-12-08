@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
@@ -17,6 +18,9 @@ func Logger() gin.HandlerFunc {
 
 		// 请求路径
 		path := c.Request.URL.Path
+		if strings.HasSuffix(strings.TrimSuffix(path, "/"), "/messages") {
+			c.Set("disconnect_billing_ingress", startTime)
+		}
 
 		// 处理请求
 		c.Next()

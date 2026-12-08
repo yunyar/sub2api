@@ -13,6 +13,7 @@ import (
 const clientDisconnectBillingSettingKey = "client_disconnect_billing_policy"
 
 type ClientDisconnectBillingPolicy struct {
+	UseLegacyRules        bool `json:"use_legacy_rules"`
 	WaiveBeforeContent    bool `json:"waive_before_content"`
 	WaiveUnverifiedOutput bool `json:"waive_unverified_output"`
 	WaiveVerifiedOutput   bool `json:"waive_verified_output"`
@@ -92,13 +93,18 @@ func (s *SettingService) clientDisconnectBillingPolicy(ctx context.Context) *Cli
 		ttl = 5 * time.Second
 		// On cold start, inability to read an administrator's choice must
 		// not silently re-enable charges from the legacy YAML override.
-		policy = &ClientDisconnectBillingPolicy{WaiveBeforeContent: true, WaiveUnverifiedOutput: true, WaiveVerifiedOutput: true}
+		policy = &ClientDisconnectBillingPolicy{UseLegacyRules: true, WaiveBeforeContent: true, WaiveUnverifiedOutput: true, WaiveVerifiedOutput: true}
 		if prior != nil && prior.policy != nil {
 			policy = prior.policy
 		}
 	}
 	s.clientDisconnectPolicyCache.Store(&cachedClientDisconnectBillingPolicy{policy, time.Now().Add(ttl)})
 	return policy
+}
+
+func (s *SettingService) UseTimedDisconnectBilling(ctx context.Context) bool {
+	policy := s.clientDisconnectBillingPolicy(ctx)
+	return policy == nil || !policy.UseLegacyRules
 }
 
 func (s *GatewayService) waiveDisconnectBeforeContent(ctx context.Context) bool {

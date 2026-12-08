@@ -56,35 +56,36 @@ const (
 
 // UpstreamBillingAnomaly 台账条目。
 type UpstreamBillingAnomaly struct {
-	ID                    int64      `json:"id"`
-	CreatedAt             time.Time  `json:"created_at"`
-	AccountID             int64      `json:"account_id"`
-	AccountName           string     `json:"account_name,omitempty"`
-	UserID                *int64     `json:"user_id,omitempty"`
-	APIKeyID              *int64     `json:"api_key_id,omitempty"`
-	GroupID               *int64     `json:"group_id,omitempty"`
-	RequestID             string     `json:"request_id"`
-	UpstreamRequestID     string     `json:"upstream_request_id"`
-	Model                 string     `json:"model"`
-	Kind                  string     `json:"kind"`
-	Detail                string     `json:"detail"`
-	InputTokens           int64      `json:"input_tokens"`
-	OutputTokens          int64      `json:"output_tokens"`
-	CacheCreationTokens   int64      `json:"cache_creation_tokens"`
-	CacheReadTokens       int64      `json:"cache_read_tokens"`
-	EstimatedUpstreamCost *float64   `json:"estimated_upstream_cost,omitempty"`
-	SiteActualCost        *float64   `json:"site_actual_cost,omitempty"`
-	DeliveredOutputTokens *int64     `json:"delivered_output_tokens,omitempty"`
-	UsageLogID            *int64     `json:"usage_log_id,omitempty"`
-	RateMultiplier        *float64   `json:"rate_multiplier,omitempty"`
-	InputCost             *float64   `json:"input_cost,omitempty"`
-	CacheCreationCost     *float64   `json:"cache_creation_cost,omitempty"`
-	CacheReadCost         *float64   `json:"cache_read_cost,omitempty"`
-	OutputCost            *float64   `json:"output_cost,omitempty"`
-	WaivedDownstreamCost  float64    `json:"waived_downstream_cost"`
-	Status                string     `json:"status"`
-	Note                  string     `json:"note"`
-	ResolvedAt            *time.Time `json:"resolved_at,omitempty"`
+	ID                    int64                    `json:"id"`
+	CreatedAt             time.Time                `json:"created_at"`
+	AccountID             int64                    `json:"account_id"`
+	AccountName           string                   `json:"account_name,omitempty"`
+	UserID                *int64                   `json:"user_id,omitempty"`
+	APIKeyID              *int64                   `json:"api_key_id,omitempty"`
+	GroupID               *int64                   `json:"group_id,omitempty"`
+	RequestID             string                   `json:"request_id"`
+	UpstreamRequestID     string                   `json:"upstream_request_id"`
+	Model                 string                   `json:"model"`
+	Kind                  string                   `json:"kind"`
+	Detail                string                   `json:"detail"`
+	Timing                *StreamDisconnectReceipt `json:"timing,omitempty"`
+	InputTokens           int64                    `json:"input_tokens"`
+	OutputTokens          int64                    `json:"output_tokens"`
+	CacheCreationTokens   int64                    `json:"cache_creation_tokens"`
+	CacheReadTokens       int64                    `json:"cache_read_tokens"`
+	EstimatedUpstreamCost *float64                 `json:"estimated_upstream_cost,omitempty"`
+	SiteActualCost        *float64                 `json:"site_actual_cost,omitempty"`
+	DeliveredOutputTokens *int64                   `json:"delivered_output_tokens,omitempty"`
+	UsageLogID            *int64                   `json:"usage_log_id,omitempty"`
+	RateMultiplier        *float64                 `json:"rate_multiplier,omitempty"`
+	InputCost             *float64                 `json:"input_cost,omitempty"`
+	CacheCreationCost     *float64                 `json:"cache_creation_cost,omitempty"`
+	CacheReadCost         *float64                 `json:"cache_read_cost,omitempty"`
+	OutputCost            *float64                 `json:"output_cost,omitempty"`
+	WaivedDownstreamCost  float64                  `json:"waived_downstream_cost"`
+	Status                string                   `json:"status"`
+	Note                  string                   `json:"note"`
+	ResolvedAt            *time.Time               `json:"resolved_at,omitempty"`
 }
 
 // UpstreamBillingAnomalyFilter 台账查询条件。
@@ -233,6 +234,15 @@ func (s *UpstreamBillingAuditService) ListAnomalies(ctx context.Context, f Upstr
 		return nil, 0, err
 	}
 	s.fillAnomalyAccountNames(ctx, items)
+	for i := range items {
+		if strings.HasPrefix(items[i].Detail, `{"version":2,"decision":`) {
+			var receipt StreamDisconnectReceipt
+			if json.Unmarshal([]byte(items[i].Detail), &receipt) == nil && receipt.Observed != "" {
+				items[i].Timing = &receipt
+				items[i].Detail = receipt.Error
+			}
+		}
+	}
 	return items, total, nil
 }
 
@@ -654,6 +664,8 @@ func (s *GatewayService) recordWaivedUsageAnomaly(ctx context.Context, result *F
 	}
 	kind := UpstreamAnomalyWaivedIncomplete
 	switch reason {
+	case timingReview, timingExceeded, timingInputOnly, timingVerified:
+		kind = reason
 	case StreamBillingWaiveClientGoneBeforeContent:
 		kind = UpstreamAnomalyWaivedClientGone
 	case StreamBillingWaiveUnverifiedDeliveredUsage:
@@ -662,6 +674,10 @@ func (s *GatewayService) recordWaivedUsageAnomaly(ctx context.Context, result *F
 		kind = UpstreamAnomalyVerifiedUsage
 	}
 	est := usageLog.TotalCost
+	detail := result.StreamFailureDetail
+	if timing := result.disconnectTiming; timing != nil {
+		detail = timing.receipt(reason, detail)
+	}
 	a := &UpstreamBillingAnomaly{
 		AccountID:             account.ID,
 		UserID:                &usageLog.UserID,
@@ -670,13 +686,16 @@ func (s *GatewayService) recordWaivedUsageAnomaly(ctx context.Context, result *F
 		RequestID:             usageLog.RequestID,
 		Model:                 usageLog.Model,
 		Kind:                  kind,
-		Detail:                result.StreamFailureDetail,
+		Detail:                detail,
 		InputTokens:           int64(usageLog.InputTokens),
 		OutputTokens:          int64(usageLog.OutputTokens),
 		CacheCreationTokens:   int64(usageLog.CacheCreationTokens),
 		CacheReadTokens:       int64(usageLog.CacheReadTokens),
 		EstimatedUpstreamCost: &est,
 		WaivedDownstreamCost:  waivedDownstream,
+	}
+	if (kind == timingVerified || kind == timingInputOnly) && waivedDownstream == 0 {
+		a.Status = UpstreamAnomalyStatusResolved
 	}
 	if usageLog.UpstreamRequestID != nil {
 		a.UpstreamRequestID = *usageLog.UpstreamRequestID
