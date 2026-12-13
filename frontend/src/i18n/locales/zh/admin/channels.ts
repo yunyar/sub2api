@@ -525,6 +525,7 @@ export default {
         blocked: '已拦截',
         pass: '未命中',
         error: '异常',
+        distill: '防蒸馏',
       },
       action: {
         block: '拦截',

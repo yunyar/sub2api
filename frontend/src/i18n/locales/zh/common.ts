@@ -217,6 +217,7 @@ export default {
     securityAudit: '安全审计',
     contentModeration: '内容审计',
     promptAudit: '提示词审计',
+    antiDistill: '防蒸馏',
     auditLogs: '操作日志',
   },
 

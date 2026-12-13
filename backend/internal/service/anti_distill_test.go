@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -21,6 +22,7 @@ type antiDistillMemStore struct {
 	history   map[int64][]time.Time
 	cooldowns map[string]time.Time
 	fps       map[string]time.Time
+	events    map[string][]time.Time
 	now       func() time.Time
 }
 
@@ -32,7 +34,7 @@ type antiDistillMemPoint struct {
 func newAntiDistillMemStore(now func() time.Time) *antiDistillMemStore {
 	return &antiDistillMemStore{
 		points: map[int64]map[string]antiDistillMemPoint{}, suspended: map[int64]time.Time{}, history: map[int64][]time.Time{},
-		cooldowns: map[string]time.Time{}, fps: map[string]time.Time{}, now: now,
+		cooldowns: map[string]time.Time{}, fps: map[string]time.Time{}, events: map[string][]time.Time{}, now: now,
 	}
 }
 
@@ -111,6 +113,26 @@ func (m *antiDistillMemStore) SuspensionCount(_ context.Context, userID int64, w
 	n := 0
 	for _, at := range m.history[userID] {
 		if !at.Before(m.now().Add(-window)) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (m *antiDistillMemStore) AddHistory(_ context.Context, kind string, userID int64, at time.Time, window time.Duration) (int, error) {
+	m.mu.Lock()
+	key := fmt.Sprintf("%s:%d", kind, userID)
+	m.events[key] = append(m.events[key], at)
+	m.mu.Unlock()
+	return m.HistoryCount(context.Background(), kind, userID, at, window)
+}
+
+func (m *antiDistillMemStore) HistoryCount(_ context.Context, kind string, userID int64, at time.Time, window time.Duration) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, t := range m.events[fmt.Sprintf("%s:%d", kind, userID)] {
+		if !t.Before(at.Add(-window)) {
 			n++
 		}
 	}
@@ -384,11 +406,11 @@ func TestAntiDistillParamBlockPointsOnlyForExtractionValues(t *testing.T) {
 		d := f.svc.Check(ctx, newAntiDistillGin(), antiDistillTestInput(`{"thinking":{"type":"adaptive","display":"summary"},"messages":[]}`, "typo-"+string(rune('a'+i))))
 		require.True(t, d.Blocked)
 	}
-	total, _ := f.store.AddPoints(ctx, 374, "", 0, *f.clock, antiDistillPointsWindow)
+	total, _ := f.store.AddPoints(ctx, 374, "", 0, *f.clock, 24*time.Hour)
 	require.Zero(t, total, "拼写错误类非法取值只拦截不计分")
 
 	f.svc.Check(ctx, newAntiDistillGin(), antiDistillTestInput(`{"thinking":{"type":"adaptive","display":"raw"},"messages":[]}`, "raw-1"))
-	total, _ = f.store.AddPoints(ctx, 374, "", 0, *f.clock, antiDistillPointsWindow)
+	total, _ = f.store.AddPoints(ctx, 374, "", 0, *f.clock, 24*time.Hour)
 	require.Equal(t, 1, total)
 }
 
@@ -414,7 +436,7 @@ func TestAntiDistillUpstreamRefusalAddsFingerprintAndBlocksReplay(t *testing.T) 
 	}
 	require.Equal(t, 1, refusals, "同一请求只记一次")
 	require.Equal(t, 1, countAntiDistillPenalty(f.logs, AntiDistillLevelWarn), "3 分达到警告线")
-	total, _ := f.store.AddPoints(ctx, 374, "", 0, *f.clock, antiDistillPointsWindow)
+	total, _ := f.store.AddPoints(ctx, 374, "", 0, *f.clock, 24*time.Hour)
 	require.Equal(t, 3, total)
 
 	// 同一提示词（空白、大小写不同）重放：本地拦截，不再打到上游

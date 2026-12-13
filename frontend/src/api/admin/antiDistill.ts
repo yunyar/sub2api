@@ -1,0 +1,87 @@
+import { apiClient } from '../client'
+
+export type AntiDistillMode = 'enforce' | 'observe'
+export type AntiDistillChargeMode = 'fixed' | 'ladder'
+
+export interface AntiDistillConfig {
+  enabled: boolean
+  mode: AntiDistillMode
+  group_ids: number[]
+  block_invalid_params: boolean
+  prompt_rules_enabled: boolean
+  custom_patterns: string[]
+  fingerprint_enabled: boolean
+  fingerprint_ttl_days: number
+  block_message: string
+  points_param: number
+  points_prompt: number
+  points_fingerprint: number
+  points_upstream_refusal: number
+  points_window_hours: number
+  penalties_enabled: boolean
+  email_enabled: boolean
+  warn_points: number
+  email_max_per_hour: number
+  email_on_suspend: boolean
+  email_on_charge: boolean
+  suspend_enabled: boolean
+  suspend_points: number
+  suspend_minutes: number[]
+  suspend_history_days: number
+  suspend_stack: boolean
+  reset_points_after_suspend: boolean
+  charge_enabled: boolean
+  charge_points: number
+  charge_after_suspensions: number
+  charge_mode: AntiDistillChargeMode
+  charge_amount: number
+  charge_ladder: number[]
+  charge_history_days: number
+  charge_cooldown_hours: number
+  charge_suspend_hours: number
+  reset_points_after_charge: boolean
+  exempt_admins: boolean
+  exempt_user_ids: number[]
+}
+
+export interface AntiDistillSuspension {
+  user_id: number
+  until: string
+  email?: string
+  points: number
+}
+
+export interface AntiDistillStatus {
+  config: AntiDistillConfig
+  checked: number
+  blocked: number
+  suspended: AntiDistillSuspension[]
+  store_ready: boolean
+}
+
+const basePath = '/admin/anti-distill'
+
+export async function getStatus(): Promise<AntiDistillStatus> {
+  const { data } = await apiClient.get<AntiDistillStatus>(`${basePath}/status`)
+  return data
+}
+
+export async function updateConfig(config: AntiDistillConfig): Promise<AntiDistillConfig> {
+  const { data } = await apiClient.put<AntiDistillConfig>(`${basePath}/config`, config)
+  return data
+}
+
+export async function releaseUser(userID: number): Promise<void> {
+  await apiClient.post(`${basePath}/users/${userID}/release`)
+}
+
+export async function deleteFingerprint(fingerprint: string): Promise<{ deleted: boolean }> {
+  const { data } = await apiClient.delete<{ deleted: boolean }>(`${basePath}/fingerprints`, {
+    data: { fingerprint },
+  })
+  return data
+}
+
+const antiDistillAPI = { getStatus, updateConfig, releaseUser, deleteFingerprint }
+
+export default antiDistillAPI

@@ -121,3 +121,23 @@ func TestAntiDistillStoreCooldownAndFingerprints(t *testing.T) {
 	hit, _ = store.HasFingerprint(ctx, "")
 	require.False(t, hit)
 }
+
+func TestAntiDistillStoreHistoryWindow(t *testing.T) {
+	store, _ := newAntiDistillTestStore(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+
+	n, err := store.AddHistory(ctx, "email", 7, base, time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	n, _ = store.AddHistory(ctx, "email", 7, base.Add(10*time.Minute), time.Hour)
+	require.Equal(t, 2, n)
+	n, _ = store.HistoryCount(ctx, "email", 7, base.Add(30*time.Minute), time.Hour)
+	require.Equal(t, 2, n)
+	n, _ = store.HistoryCount(ctx, "email", 7, base.Add(65*time.Minute), time.Hour)
+	require.Equal(t, 1, n, "超出窗口的旧记录不计")
+	n, _ = store.HistoryCount(ctx, "charge", 7, base, time.Hour)
+	require.Equal(t, 0, n, "不同类型互不影响")
+	n, _ = store.AddHistory(ctx, "email", 7, base.Add(2*time.Hour), time.Hour)
+	require.Equal(t, 1, n)
+}

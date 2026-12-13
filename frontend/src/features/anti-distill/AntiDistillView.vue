@@ -1,0 +1,513 @@
+<template>
+  <AppLayout>
+    <div class="space-y-6">
+      <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+        <div>
+          <h1 class="text-2xl font-semibold text-gray-900 dark:text-white">{{ t('admin.antiDistill.title') }}</h1>
+          <p class="mt-1 max-w-3xl text-sm text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.description') }}</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" class="btn btn-secondary inline-flex items-center gap-2" :disabled="loading" @click="refreshAll">
+            <Icon name="refresh" size="sm" :class="loading ? 'animate-spin' : ''" />
+            {{ t('admin.antiDistill.refresh') }}
+          </button>
+          <button type="button" class="btn btn-primary inline-flex items-center gap-2" :disabled="saving || !form" data-test="anti-distill-save" @click="save">
+            <Icon :name="saving ? 'refresh' : 'check'" size="sm" :class="saving ? 'animate-spin' : ''" />
+            {{ t('admin.antiDistill.save') }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="status" class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="card p-5">
+          <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.stats.status') }}</p>
+          <p class="mt-2 text-lg font-semibold" :class="status.config.enabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-500'">
+            {{ status.config.enabled ? t('admin.antiDistill.stats.enabled') : t('admin.antiDistill.stats.disabled') }}
+            <span class="text-sm font-normal text-gray-500 dark:text-gray-400">· {{ t(`admin.antiDistill.mode.${status.config.mode}`) }}</span>
+          </p>
+          <p v-if="!status.store_ready" class="mt-1 text-xs text-amber-600 dark:text-amber-400">{{ t('admin.antiDistill.stats.storeUnavailable') }}</p>
+        </div>
+        <div class="card p-5">
+          <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.stats.checked') }}</p>
+          <p class="mt-2 text-2xl font-semibold text-gray-900 dark:text-white">{{ status.checked }}</p>
+          <p class="text-xs text-gray-400">{{ t('admin.antiDistill.stats.sinceRestart') }}</p>
+        </div>
+        <div class="card p-5">
+          <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.stats.blocked') }}</p>
+          <p class="mt-2 text-2xl font-semibold text-red-600 dark:text-red-400">{{ status.blocked }}</p>
+          <p class="text-xs text-gray-400">{{ t('admin.antiDistill.stats.sinceRestart') }}</p>
+        </div>
+        <div class="card p-5">
+          <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.stats.suspended') }}</p>
+          <p class="mt-2 text-2xl font-semibold text-orange-600 dark:text-orange-400">{{ status.suspended.length }}</p>
+        </div>
+      </div>
+
+      <div v-if="form" class="grid grid-cols-1 gap-6 xl:grid-cols-2">
+        <!-- 检测规则 -->
+        <section class="card space-y-4 p-5">
+          <div>
+            <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.antiDistill.sections.detection') }}</h2>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.sections.detectionHint') }}</p>
+          </div>
+          <label v-for="key in detectionToggles" :key="key" class="flex items-center justify-between gap-4 text-sm text-gray-700 dark:text-gray-300">
+            <span>{{ t(toggleLabels[key]) }}</span>
+            <Toggle v-model="form[key]" />
+          </label>
+          <div>
+            <label class="input-label">{{ t('admin.antiDistill.fields.mode') }}</label>
+            <Select v-model="form.mode" :options="modeOptions" />
+          </div>
+          <div>
+            <label class="input-label">{{ t('admin.antiDistill.fields.groupIds') }}</label>
+            <input v-model="form.group_ids" class="input" placeholder="31" />
+            <p class="input-hint">{{ t('admin.antiDistill.fields.groupIdsHint') }}</p>
+          </div>
+          <div>
+            <label class="input-label">{{ t('admin.antiDistill.fields.fingerprintTtl') }}</label>
+            <input v-model.number="form.fingerprint_ttl_days" type="number" min="1" max="365" class="input" />
+          </div>
+          <div>
+            <label class="input-label">{{ t('admin.antiDistill.fields.blockMessage') }}</label>
+            <textarea v-model="form.block_message" class="input min-h-20 resize-y text-sm"></textarea>
+          </div>
+          <div>
+            <label class="input-label">{{ t('admin.antiDistill.fields.customPatterns') }}</label>
+            <textarea v-model="form.custom_patterns" class="input min-h-24 resize-y font-mono text-sm"></textarea>
+          </div>
+        </section>
+
+        <!-- 积分 + 方案预览 -->
+        <section class="card space-y-4 p-5">
+          <div>
+            <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.antiDistill.sections.points') }}</h2>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.sections.pointsHint') }}</p>
+          </div>
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div v-for="field in pointFields" :key="field.key">
+              <label class="input-label">{{ t(field.label) }}</label>
+              <input v-model.number="form[field.key]" type="number" :min="field.min" :max="field.max" class="input" />
+            </div>
+          </div>
+          <div class="rounded-lg border border-primary-100 bg-primary-50/60 p-4 dark:border-primary-900/50 dark:bg-primary-900/10" data-test="anti-distill-preview">
+            <p class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.antiDistill.sections.preview') }}</p>
+            <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-gray-700 dark:text-gray-300">
+              <li v-for="(line, i) in previewLines" :key="i">{{ line }}</li>
+            </ul>
+          </div>
+        </section>
+
+        <!-- 分级处置 -->
+        <section class="card space-y-5 p-5 xl:col-span-2">
+          <div class="flex items-center justify-between gap-4">
+            <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.antiDistill.sections.penalties') }}</h2>
+            <label class="flex items-center gap-3 text-sm text-gray-700 dark:text-gray-300">
+              {{ t('admin.antiDistill.fields.penaltiesEnabled') }}
+              <Toggle v-model="form.penalties_enabled" />
+            </label>
+          </div>
+          <div class="grid grid-cols-1 gap-5 lg:grid-cols-3" :class="form.penalties_enabled ? '' : 'pointer-events-none opacity-50'">
+            <div v-for="group in penaltyGroups" :key="group.title" class="space-y-3 rounded-lg border border-gray-100 p-4 dark:border-dark-700">
+              <div class="flex items-center justify-between gap-3">
+                <h3 class="text-sm font-semibold text-gray-900 dark:text-white">{{ t(group.title) }}</h3>
+                <Toggle v-model="form[group.toggle]" />
+              </div>
+              <p v-if="group.hint" class="text-xs text-amber-600 dark:text-amber-400">{{ t(group.hint) }}</p>
+              <div v-if="group.toggle === 'charge_enabled'">
+                <label class="input-label">{{ t('admin.antiDistill.fields.chargeMode') }}</label>
+                <Select v-model="form.charge_mode" :options="chargeModeOptions" />
+              </div>
+              <template v-for="field in group.fields" :key="field.key">
+                <div v-if="!field.visible || field.visible()">
+                  <label class="input-label">{{ t(field.label) }}</label>
+                  <input v-if="field.list" v-model="form[field.key]" class="input" />
+                  <input v-else v-model.number="form[field.key]" type="number" :min="field.min" :max="field.max" :step="field.step || 1" class="input" />
+                  <p v-if="field.hint" class="input-hint">{{ t(field.hint) }}</p>
+                </div>
+              </template>
+              <label v-for="key in group.toggles" :key="key" class="flex items-center justify-between gap-4 text-sm text-gray-700 dark:text-gray-300">
+                <span>{{ t(toggleLabels[key]) }}</span>
+                <Toggle v-model="form[key]" />
+              </label>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 gap-4 border-t border-gray-100 pt-4 dark:border-dark-700 lg:grid-cols-2">
+            <label class="flex items-center justify-between gap-4 text-sm text-gray-700 dark:text-gray-300">
+              <span>{{ t('admin.antiDistill.fields.exemptAdmins') }}</span>
+              <Toggle v-model="form.exempt_admins" />
+            </label>
+            <div>
+              <label class="input-label">{{ t('admin.antiDistill.fields.exemptUserIds') }}</label>
+              <input v-model="form.exempt_user_ids" class="input" />
+              <p class="input-hint">{{ t('admin.antiDistill.fields.exemptUserIdsHint') }}</p>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- 暂停中的用户 -->
+      <section v-if="status" class="card p-5">
+        <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.antiDistill.sections.suspended') }}</h2>
+        <p v-if="status.suspended.length === 0" class="mt-3 text-sm text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.table.noSuspended') }}</p>
+        <table v-else class="mt-3 min-w-full divide-y divide-gray-100 text-sm dark:divide-dark-700">
+          <thead>
+            <tr class="text-left text-xs text-gray-500 dark:text-gray-400">
+              <th class="py-2 pr-4">{{ t('admin.antiDistill.table.user') }}</th>
+              <th class="py-2 pr-4">{{ t('admin.antiDistill.table.until') }}</th>
+              <th class="py-2 pr-4">{{ t('admin.antiDistill.table.points') }}</th>
+              <th class="py-2">{{ t('admin.antiDistill.table.operations') }}</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
+            <tr v-for="item in status.suspended" :key="item.user_id">
+              <td class="py-2 pr-4 text-gray-700 dark:text-gray-300">{{ item.email || '-' }} <span class="text-xs text-gray-400">UID {{ item.user_id }}</span></td>
+              <td class="py-2 pr-4 text-gray-700 dark:text-gray-300">{{ formatDateTime(item.until) }}</td>
+              <td class="py-2 pr-4 text-gray-700 dark:text-gray-300">{{ item.points }}</td>
+              <td class="py-2">
+                <button type="button" class="btn btn-secondary btn-sm" :disabled="releasing === item.user_id" @click="release(item.user_id)">
+                  {{ t('admin.antiDistill.release') }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- 指纹 -->
+      <section class="card space-y-3 p-5">
+        <div>
+          <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.antiDistill.sections.fingerprint') }}</h2>
+          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.sections.fingerprintHint') }}</p>
+        </div>
+        <div class="flex flex-col gap-2 sm:flex-row">
+          <input v-model="fingerprintInput" class="input font-mono text-sm" :placeholder="t('admin.antiDistill.fields.fingerprintInput')" />
+          <button type="button" class="btn btn-secondary whitespace-nowrap" :disabled="deletingFingerprint" @click="removeFingerprint">
+            {{ t('admin.antiDistill.deleteFingerprint') }}
+          </button>
+        </div>
+      </section>
+
+      <!-- 审核记录 -->
+      <section class="card overflow-hidden">
+        <div class="flex flex-col gap-2 p-5 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.antiDistill.sections.records') }}</h2>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.sections.recordsHint') }}</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <input v-model="search" class="input w-64" :placeholder="t('admin.antiDistill.table.requestId')" @keyup.enter="loadRecords(1)" />
+            <router-link to="/admin/risk-control?result=distill" class="btn btn-secondary whitespace-nowrap">{{ t('admin.antiDistill.viewInAudit') }}</router-link>
+          </div>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="min-w-full divide-y divide-gray-100 dark:divide-dark-700" data-test="anti-distill-records">
+            <thead class="bg-gray-50 dark:bg-dark-900/40">
+              <tr class="text-left text-xs font-medium uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                <th class="px-5 py-3">{{ t('admin.antiDistill.table.time') }}</th>
+                <th class="px-5 py-3">{{ t('admin.antiDistill.table.user') }}</th>
+                <th class="px-5 py-3">{{ t('admin.antiDistill.table.action') }}</th>
+                <th class="px-5 py-3">{{ t('admin.antiDistill.table.reason') }}</th>
+                <th class="px-5 py-3">{{ t('admin.antiDistill.table.points') }}</th>
+                <th class="px-5 py-3">{{ t('admin.antiDistill.table.excerpt') }}</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100 bg-white dark:divide-dark-800 dark:bg-dark-800">
+              <tr v-if="records.length === 0">
+                <td colspan="6" class="px-5 py-10 text-center text-sm text-gray-500 dark:text-gray-400">{{ recordsLoading ? t('common.loading') : t('admin.antiDistill.table.empty') }}</td>
+              </tr>
+              <tr v-for="row in records" :key="row.id" class="cursor-pointer hover:bg-gray-50 dark:hover:bg-dark-700/60" @click="detailRow = row">
+                <td class="whitespace-nowrap px-5 py-3 text-sm text-gray-700 dark:text-gray-300">
+                  <div>{{ formatDateTime(row.created_at) }}</div>
+                  <div class="font-mono text-xs text-gray-400">{{ row.request_id || '-' }}</div>
+                </td>
+                <td class="whitespace-nowrap px-5 py-3 text-sm text-gray-700 dark:text-gray-300">
+                  <div>{{ row.user_email || '-' }}</div>
+                  <div class="text-xs text-gray-400">{{ row.api_key_name || '-' }} · {{ row.group_name || '-' }}</div>
+                </td>
+                <td class="whitespace-nowrap px-5 py-3">
+                  <span class="inline-flex rounded-md px-2 py-1 text-xs font-medium" :class="antiDistillToneClass(describe(row).tone)">{{ describe(row).label }}</span>
+                </td>
+                <td class="max-w-md px-5 py-3 text-sm text-gray-700 dark:text-gray-300"><div class="line-clamp-2" :title="describe(row).reason">{{ describe(row).reason }}</div></td>
+                <td class="whitespace-nowrap px-5 py-3 text-sm text-gray-700 dark:text-gray-300">{{ row.violation_count || '-' }}</td>
+                <td class="max-w-sm px-5 py-3 text-sm text-gray-500 dark:text-gray-400"><div class="truncate">{{ row.input_excerpt || '-' }}</div></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <Pagination
+          v-if="recordsTotal > 0"
+          :page="recordsPage"
+          :total="recordsTotal"
+          :page-size="recordsPageSize"
+          @update:page="loadRecords"
+          @update:pageSize="onPageSizeChange"
+        />
+      </section>
+    </div>
+
+    <AntiDistillRecordDialog :row="detailRow" @close="detailRow = null" />
+  </AppLayout>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import AppLayout from '@/components/layout/AppLayout.vue'
+import Icon from '@/components/icons/Icon.vue'
+import Select from '@/components/common/Select.vue'
+import Toggle from '@/components/common/Toggle.vue'
+import Pagination from '@/components/common/Pagination.vue'
+import AntiDistillRecordDialog from './AntiDistillRecordDialog.vue'
+import { adminAPI } from '@/api/admin'
+import type { AntiDistillStatus } from '@/api/admin/antiDistill'
+import type { ContentModerationLog } from '@/api/admin/riskControl'
+import type { SelectOption } from '@/types'
+import { useAppStore } from '@/stores/app'
+import { extractApiErrorMessage } from '@/utils/apiError'
+import { formatDateTime as formatDateTimeValue } from '@/utils/format'
+import { antiDistillToneClass, describeAntiDistillLog } from '@/utils/antiDistillLog'
+import {
+  AntiDistillFormError,
+  buildAntiDistillPreview,
+  fromAntiDistillForm,
+  toAntiDistillForm,
+  type AntiDistillForm,
+} from './form'
+
+type BoolKey = { [K in keyof AntiDistillForm]: AntiDistillForm[K] extends boolean ? K : never }[keyof AntiDistillForm]
+type NumberOrListKey = { [K in keyof AntiDistillForm]: AntiDistillForm[K] extends number | string ? K : never }[keyof AntiDistillForm]
+
+interface FieldDef {
+  key: NumberOrListKey
+  label: string
+  hint?: string
+  min?: number
+  max?: number
+  step?: number
+  list?: boolean
+  visible?: () => boolean
+}
+
+const { t } = useI18n()
+const appStore = useAppStore()
+
+const status = ref<AntiDistillStatus | null>(null)
+const form = ref<AntiDistillForm | null>(null)
+const loading = ref(false)
+const saving = ref(false)
+const releasing = ref<number | null>(null)
+const fingerprintInput = ref('')
+const deletingFingerprint = ref(false)
+const records = ref<ContentModerationLog[]>([])
+const recordsLoading = ref(false)
+const recordsPage = ref(1)
+const recordsPageSize = ref(20)
+const recordsTotal = ref(0)
+const search = ref('')
+const detailRow = ref<ContentModerationLog | null>(null)
+
+const toggleLabels: Record<BoolKey, string> = {
+  enabled: 'admin.antiDistill.fields.enabled',
+  block_invalid_params: 'admin.antiDistill.fields.blockInvalidParams',
+  prompt_rules_enabled: 'admin.antiDistill.fields.promptRules',
+  fingerprint_enabled: 'admin.antiDistill.fields.fingerprint',
+  penalties_enabled: 'admin.antiDistill.fields.penaltiesEnabled',
+  email_enabled: 'admin.antiDistill.fields.emailEnabled',
+  email_on_suspend: 'admin.antiDistill.fields.emailOnSuspend',
+  email_on_charge: 'admin.antiDistill.fields.emailOnCharge',
+  suspend_enabled: 'admin.antiDistill.fields.suspendEnabled',
+  suspend_stack: 'admin.antiDistill.fields.suspendStack',
+  reset_points_after_suspend: 'admin.antiDistill.fields.resetAfterSuspend',
+  charge_enabled: 'admin.antiDistill.fields.chargeEnabled',
+  reset_points_after_charge: 'admin.antiDistill.fields.resetAfterCharge',
+  exempt_admins: 'admin.antiDistill.fields.exemptAdmins',
+}
+
+const detectionToggles: BoolKey[] = ['enabled', 'block_invalid_params', 'prompt_rules_enabled', 'fingerprint_enabled']
+
+const pointFields: FieldDef[] = [
+  { key: 'points_prompt', label: 'admin.antiDistill.fields.pointsPrompt', min: 0, max: 100 },
+  { key: 'points_upstream_refusal', label: 'admin.antiDistill.fields.pointsUpstream', min: 0, max: 100 },
+  { key: 'points_fingerprint', label: 'admin.antiDistill.fields.pointsFingerprint', min: 0, max: 100 },
+  { key: 'points_param', label: 'admin.antiDistill.fields.pointsParam', min: 0, max: 100 },
+  { key: 'points_window_hours', label: 'admin.antiDistill.fields.pointsWindow', min: 1, max: 720 },
+]
+
+const penaltyGroups = computed<Array<{ title: string; toggle: BoolKey; hint?: string; fields: FieldDef[]; toggles: BoolKey[] }>>(() => [
+  {
+    title: 'admin.antiDistill.sections.email',
+    toggle: 'email_enabled',
+    fields: [
+      { key: 'warn_points', label: 'admin.antiDistill.fields.warnPoints', hint: 'admin.antiDistill.fields.warnPointsHint', min: 1 },
+      { key: 'email_max_per_hour', label: 'admin.antiDistill.fields.emailMaxPerHour', min: 1, max: 60 },
+    ],
+    toggles: ['email_on_suspend', 'email_on_charge'],
+  },
+  {
+    title: 'admin.antiDistill.sections.suspend',
+    toggle: 'suspend_enabled',
+    fields: [
+      { key: 'suspend_points', label: 'admin.antiDistill.fields.suspendPoints', min: 1 },
+      { key: 'suspend_minutes', label: 'admin.antiDistill.fields.suspendMinutes', hint: 'admin.antiDistill.fields.suspendMinutesHint', list: true },
+      { key: 'suspend_history_days', label: 'admin.antiDistill.fields.suspendHistoryDays', min: 1, max: 90 },
+    ],
+    toggles: ['suspend_stack', 'reset_points_after_suspend'],
+  },
+  {
+    title: 'admin.antiDistill.sections.charge',
+    toggle: 'charge_enabled',
+    hint: 'admin.antiDistill.sections.chargeHint',
+    fields: [
+      { key: 'charge_points', label: 'admin.antiDistill.fields.chargePoints', min: 1 },
+      { key: 'charge_after_suspensions', label: 'admin.antiDistill.fields.chargeAfterSuspensions', hint: 'admin.antiDistill.fields.chargeAfterSuspensionsHint', min: 0, max: 100 },
+      { key: 'charge_amount', label: 'admin.antiDistill.fields.chargeAmount', min: 0, step: 0.01, visible: () => form.value?.charge_mode !== 'ladder' },
+      { key: 'charge_ladder', label: 'admin.antiDistill.fields.chargeLadder', hint: 'admin.antiDistill.fields.chargeLadderHint', list: true, visible: () => form.value?.charge_mode === 'ladder' },
+      { key: 'charge_history_days', label: 'admin.antiDistill.fields.chargeHistoryDays', min: 1, max: 365, visible: () => form.value?.charge_mode === 'ladder' },
+      { key: 'charge_cooldown_hours', label: 'admin.antiDistill.fields.chargeCooldownHours', min: 1, max: 720 },
+      { key: 'charge_suspend_hours', label: 'admin.antiDistill.fields.chargeSuspendHours', hint: 'admin.antiDistill.fields.chargeSuspendHoursHint', min: 0, max: 720 },
+    ],
+    toggles: ['reset_points_after_charge'],
+  },
+])
+
+const modeOptions = computed<SelectOption[]>(() => [
+  { value: 'enforce', label: t('admin.antiDistill.mode.enforce') },
+  { value: 'observe', label: t('admin.antiDistill.mode.observe') },
+])
+
+const chargeModeOptions = computed<SelectOption[]>(() => [
+  { value: 'fixed', label: t('admin.antiDistill.chargeModes.fixed') },
+  { value: 'ladder', label: t('admin.antiDistill.chargeModes.ladder') },
+])
+
+const previewLines = computed(() => {
+  if (!form.value) return []
+  try {
+    return buildAntiDistillPreview(fromAntiDistillForm(form.value), t)
+  } catch {
+    return buildAntiDistillPreview({ ...fromAntiDistillForm({ ...form.value, suspend_minutes: '', charge_ladder: '', group_ids: '', exempt_user_ids: '' }) }, t)
+  }
+})
+
+const describeCache = new WeakMap<ContentModerationLog, ReturnType<typeof describeAntiDistillLog>>()
+function describe(row: ContentModerationLog) {
+  let v = describeCache.get(row)
+  if (!v) {
+    v = describeAntiDistillLog(row, t)
+    describeCache.set(row, v)
+  }
+  return v
+}
+
+function formatDateTime(value: string) {
+  return formatDateTimeValue(value)
+}
+
+async function loadStatus() {
+  loading.value = true
+  try {
+    status.value = await adminAPI.antiDistill.getStatus()
+    form.value = toAntiDistillForm(status.value.config)
+  } catch (err: unknown) {
+    appStore.showError(extractApiErrorMessage(err, t('admin.antiDistill.loadFailed')))
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadRecords(page = recordsPage.value) {
+  recordsLoading.value = true
+  try {
+    const result = await adminAPI.riskControl.listLogs({
+      result: 'distill',
+      page,
+      page_size: recordsPageSize.value,
+      search: search.value.trim() || undefined,
+    })
+    records.value = result.items
+    recordsTotal.value = result.total
+    recordsPage.value = result.page
+  } catch (err: unknown) {
+    appStore.showError(extractApiErrorMessage(err, t('admin.riskControl.logsFailed')))
+  } finally {
+    recordsLoading.value = false
+  }
+}
+
+function onPageSizeChange(size: number) {
+  recordsPageSize.value = size
+  loadRecords(1)
+}
+
+async function refreshAll() {
+  await Promise.all([loadStatus(), loadRecords()])
+}
+
+async function save() {
+  if (!form.value) return
+  let payload
+  try {
+    payload = fromAntiDistillForm(form.value)
+  } catch (err: unknown) {
+    if (err instanceof AntiDistillFormError) {
+      const labels: Record<string, string> = {
+        group_ids: 'admin.antiDistill.fields.groupIds',
+        exempt_user_ids: 'admin.antiDistill.fields.exemptUserIds',
+        suspend_minutes: 'admin.antiDistill.fields.suspendMinutes',
+        charge_ladder: 'admin.antiDistill.fields.chargeLadder',
+      }
+      appStore.showError(t('admin.antiDistill.invalidList', { field: t(labels[err.field]) }))
+      return
+    }
+    throw err
+  }
+  saving.value = true
+  try {
+    const saved = await adminAPI.antiDistill.updateConfig(payload)
+    form.value = toAntiDistillForm(saved)
+    if (status.value) status.value = { ...status.value, config: saved }
+    appStore.showSuccess(t('admin.antiDistill.saved'))
+  } catch (err: unknown) {
+    appStore.showError(extractApiErrorMessage(err, t('admin.antiDistill.saveFailed')))
+  } finally {
+    saving.value = false
+  }
+}
+
+async function release(userID: number) {
+  releasing.value = userID
+  try {
+    await adminAPI.antiDistill.releaseUser(userID)
+    appStore.showSuccess(t('admin.antiDistill.released'))
+    await loadStatus()
+  } catch (err: unknown) {
+    appStore.showError(extractApiErrorMessage(err, t('admin.antiDistill.releaseFailed')))
+  } finally {
+    releasing.value = null
+  }
+}
+
+async function removeFingerprint() {
+  const fp = fingerprintInput.value.trim().toLowerCase()
+  if (!/^[0-9a-f]{64}$/.test(fp)) {
+    appStore.showError(t('admin.antiDistill.fingerprintInvalid'))
+    return
+  }
+  deletingFingerprint.value = true
+  try {
+    const result = await adminAPI.antiDistill.deleteFingerprint(fp)
+    if (result.deleted) {
+      appStore.showSuccess(t('admin.antiDistill.fingerprintDeleted'))
+      fingerprintInput.value = ''
+    } else {
+      appStore.showError(t('admin.antiDistill.fingerprintNotFound'))
+    }
+  } catch (err: unknown) {
+    appStore.showError(extractApiErrorMessage(err, t('admin.antiDistill.fingerprintNotFound')))
+  } finally {
+    deletingFingerprint.value = false
+  }
+}
+
+onMounted(refreshAll)
+</script>

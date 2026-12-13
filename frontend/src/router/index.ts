@@ -704,6 +704,19 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/anti-distill',
+    name: 'AdminAntiDistill',
+    component: () => import('@/features/anti-distill/AntiDistillView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Anti-distillation',
+      titleKey: 'admin.antiDistill.title',
+      descriptionKey: 'admin.antiDistill.description',
+      requiresRiskControl: true
+    }
+  },
+  {
     path: '/admin/prompt-audit',
     name: 'AdminPromptAudit',
     component: () => import('@/features/prompt-audit/PromptAuditView.vue'),

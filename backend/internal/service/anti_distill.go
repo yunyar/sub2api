@@ -39,14 +39,15 @@ const (
 	AntiDistillLevelCharge  = "charge"
 
 	antiDistillConfigTTL          = 15 * time.Second
-	antiDistillPointsWindow       = 24 * time.Hour
-	antiDistillSuspendHistoryTTL  = 7 * 24 * time.Hour
-	antiDistillChargeCooldown     = 24 * time.Hour
+	antiDistillHistoryEmail       = "email"
+	antiDistillHistoryCharge      = "charge"
+	antiDistillHistoryWarn        = "warn"
 	antiDistillSideEffectTimeout  = 20 * time.Second
 	antiDistillRequestStateCtxKey = "sub2api.anti_distill.request_state"
 )
 
 // AntiDistillConfig 防蒸馏配置。只作用于 Claude（anthropic 平台）分组。
+// 处置分三档，管理员可分别开关并调整阈值：邮件提醒 → 暂停服务 → 扣除违约金。
 type AntiDistillConfig struct {
 	Enabled bool `json:"enabled"`
 	// Mode=enforce 时提示词/指纹规则就地拦截并执行分级处置；observe 只记录（参数类拦截不受影响，
@@ -62,52 +63,108 @@ type AntiDistillConfig struct {
 	FingerprintTTLDays int      `json:"fingerprint_ttl_days"`
 	BlockMessage       string   `json:"block_message"`
 
+	// 积分：每类命中加多少分，以及累计窗口（小时）。
 	PointsParam           int `json:"points_param"`
 	PointsPrompt          int `json:"points_prompt"`
 	PointsFingerprint     int `json:"points_fingerprint"`
 	PointsUpstreamRefusal int `json:"points_upstream_refusal"`
+	PointsWindowHours     int `json:"points_window_hours"`
 
-	PenaltiesEnabled   bool    `json:"penalties_enabled"`
-	WarnPoints         int     `json:"warn_points"`
-	SuspendPoints      int     `json:"suspend_points"`
-	ChargePoints       int     `json:"charge_points"`
-	ChargeAfterSuspend int     `json:"charge_after_suspensions"`
-	SuspendMinutes     []int   `json:"suspend_minutes"`
-	EmailEnabled       bool    `json:"email_enabled"`
-	EmailCooldownHours int     `json:"email_cooldown_hours"`
-	ChargeEnabled      bool    `json:"charge_enabled"`
-	ChargeAmount       float64 `json:"charge_amount"`
-	ChargeSuspendHours int     `json:"charge_suspend_hours"`
-	ExemptAdmins       bool    `json:"exempt_admins"`
-	ExemptUserIDs      []int64 `json:"exempt_user_ids"`
+	PenaltiesEnabled bool `json:"penalties_enabled"`
+
+	// 邮件：积分达到 WarnPoints 即发提醒（设为 1 表示首次命中就发）；EmailMaxPerHour 限制每个用户每小时最多收到几封。
+	EmailEnabled    bool `json:"email_enabled"`
+	WarnPoints      int  `json:"warn_points"`
+	EmailMaxPerHour int  `json:"email_max_per_hour"`
+	EmailOnSuspend  bool `json:"email_on_suspend"`
+	EmailOnCharge   bool `json:"email_on_charge"`
+
+	// 暂停：积分达到 SuspendPoints 触发；时长按 SuspendHistoryDays 内第 N 次暂停取 SuspendMinutes[N-1]，超出取最后一档。
+	SuspendEnabled          bool  `json:"suspend_enabled"`
+	SuspendPoints           int   `json:"suspend_points"`
+	SuspendMinutes          []int `json:"suspend_minutes"`
+	SuspendHistoryDays      int   `json:"suspend_history_days"`
+	SuspendStack            bool  `json:"suspend_stack"`              // 暂停期间再次触发时在剩余时长上叠加
+	ResetPointsAfterSuspend bool  `json:"reset_points_after_suspend"` // 暂停后清零积分（重新累计）
+
+	// 扣款：积分达到 ChargePoints，或 SuspendHistoryDays 内暂停次数达到 ChargeAfterSuspend（0 表示不按次数触发）。
+	// ChargeMode=fixed 每次扣 ChargeAmount；ladder 按 ChargeHistoryDays 内第 N 次扣款取 ChargeLadder[N-1]。
+	// 未开启扣款时达到扣款条件按暂停阶梯最后一档处理。
+	ChargeEnabled          bool      `json:"charge_enabled"`
+	ChargePoints           int       `json:"charge_points"`
+	ChargeAfterSuspend     int       `json:"charge_after_suspensions"`
+	ChargeMode             string    `json:"charge_mode"`
+	ChargeAmount           float64   `json:"charge_amount"`
+	ChargeLadder           []float64 `json:"charge_ladder"`
+	ChargeHistoryDays      int       `json:"charge_history_days"`
+	ChargeCooldownHours    int       `json:"charge_cooldown_hours"`
+	ChargeSuspendHours     int       `json:"charge_suspend_hours"` // 0 表示扣款后不额外暂停
+	ResetPointsAfterCharge bool      `json:"reset_points_after_charge"`
+
+	ExemptAdmins  bool    `json:"exempt_admins"`
+	ExemptUserIDs []int64 `json:"exempt_user_ids"`
 }
+
+const (
+	AntiDistillChargeModeFixed  = "fixed"
+	AntiDistillChargeModeLadder = "ladder"
+)
 
 func DefaultAntiDistillConfig() *AntiDistillConfig {
 	return &AntiDistillConfig{
-		Enabled:               true,
-		Mode:                  AntiDistillModeEnforce,
-		BlockInvalidParams:    true,
-		PromptRulesEnabled:    true,
-		FingerprintEnabled:    true,
-		FingerprintTTLDays:    30,
-		BlockMessage:          "请求命中模型使用政策风险规则（禁止提取模型推理过程或蒸馏模型输出），已被拦截",
-		PointsParam:           1,
-		PointsPrompt:          2,
-		PointsFingerprint:     2,
-		PointsUpstreamRefusal: 3,
-		PenaltiesEnabled:      true,
-		WarnPoints:            3,
-		SuspendPoints:         8,
-		ChargePoints:          15,
-		ChargeAfterSuspend:    3,
-		SuspendMinutes:        []int{10, 30, 60},
-		EmailEnabled:          true,
-		EmailCooldownHours:    6,
-		ChargeEnabled:         false,
-		ChargeAmount:          50,
-		ChargeSuspendHours:    24,
-		ExemptAdmins:          true,
+		Enabled:                true,
+		Mode:                   AntiDistillModeEnforce,
+		BlockInvalidParams:     true,
+		PromptRulesEnabled:     true,
+		FingerprintEnabled:     true,
+		FingerprintTTLDays:     30,
+		BlockMessage:           "请求命中模型使用政策风险规则（禁止提取模型推理过程或蒸馏模型输出），已被拦截",
+		PointsParam:            1,
+		PointsPrompt:           2,
+		PointsFingerprint:      2,
+		PointsUpstreamRefusal:  3,
+		PointsWindowHours:      24,
+		PenaltiesEnabled:       true,
+		EmailEnabled:           true,
+		WarnPoints:             3,
+		EmailMaxPerHour:        1,
+		EmailOnSuspend:         true,
+		EmailOnCharge:          true,
+		SuspendEnabled:         true,
+		SuspendPoints:          8,
+		SuspendMinutes:         []int{10, 30, 60},
+		SuspendHistoryDays:     7,
+		ChargeEnabled:          false,
+		ChargePoints:           15,
+		ChargeAfterSuspend:     3,
+		ChargeMode:             AntiDistillChargeModeFixed,
+		ChargeAmount:           50,
+		ChargeLadder:           []float64{50, 100, 200},
+		ChargeHistoryDays:      30,
+		ChargeCooldownHours:    24,
+		ChargeSuspendHours:     24,
+		ResetPointsAfterCharge: true,
+		ExemptAdmins:           true,
 	}
+}
+
+func clampAntiDistillInt(v *int, lo, hi int) {
+	if *v < lo {
+		*v = lo
+	}
+	if *v > hi {
+		*v = hi
+	}
+}
+
+func clampAntiDistillAmount(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 100000 {
+		return 100000
+	}
+	return v
 }
 
 func (cfg *AntiDistillConfig) normalize() {
@@ -120,62 +177,109 @@ func (cfg *AntiDistillConfig) normalize() {
 	if cfg.FingerprintTTLDays <= 0 {
 		cfg.FingerprintTTLDays = def.FingerprintTTLDays
 	}
-	if cfg.FingerprintTTLDays > 365 {
-		cfg.FingerprintTTLDays = 365
-	}
+	clampAntiDistillInt(&cfg.FingerprintTTLDays, 1, 365)
 	cfg.BlockMessage = strings.TrimSpace(cfg.BlockMessage)
 	if cfg.BlockMessage == "" {
 		cfg.BlockMessage = def.BlockMessage
 	}
-	clamp := func(v *int, lo, hi int) {
-		if *v < lo {
-			*v = lo
-		}
-		if *v > hi {
-			*v = hi
-		}
+	clampAntiDistillInt(&cfg.PointsParam, 0, 100)
+	clampAntiDistillInt(&cfg.PointsPrompt, 0, 100)
+	clampAntiDistillInt(&cfg.PointsFingerprint, 0, 100)
+	clampAntiDistillInt(&cfg.PointsUpstreamRefusal, 0, 100)
+	if cfg.PointsWindowHours <= 0 {
+		cfg.PointsWindowHours = def.PointsWindowHours
 	}
-	clamp(&cfg.PointsParam, 0, 100)
-	clamp(&cfg.PointsPrompt, 0, 100)
-	clamp(&cfg.PointsFingerprint, 0, 100)
-	clamp(&cfg.PointsUpstreamRefusal, 0, 100)
+	clampAntiDistillInt(&cfg.PointsWindowHours, 1, 30*24)
+
 	if cfg.WarnPoints <= 0 {
 		cfg.WarnPoints = def.WarnPoints
 	}
+	clampAntiDistillInt(&cfg.WarnPoints, 1, 10000)
+	if cfg.EmailMaxPerHour <= 0 {
+		cfg.EmailMaxPerHour = def.EmailMaxPerHour
+	}
+	clampAntiDistillInt(&cfg.EmailMaxPerHour, 1, 60)
+
 	if cfg.SuspendPoints <= 0 {
 		cfg.SuspendPoints = def.SuspendPoints
 	}
-	if cfg.ChargePoints <= 0 {
-		cfg.ChargePoints = def.ChargePoints
-	}
-	if cfg.ChargeAfterSuspend <= 0 {
-		cfg.ChargeAfterSuspend = def.ChargeAfterSuspend
-	}
+	clampAntiDistillInt(&cfg.SuspendPoints, 1, 10000)
 	minutes := make([]int, 0, len(cfg.SuspendMinutes))
 	for _, m := range cfg.SuspendMinutes {
 		if m > 0 {
-			if m > 7*24*60 {
-				m = 7 * 24 * 60
-			}
+			clampAntiDistillInt(&m, 1, 30*24*60)
 			minutes = append(minutes, m)
+		}
+		if len(minutes) == 20 {
+			break
 		}
 	}
 	if len(minutes) == 0 {
 		minutes = def.SuspendMinutes
 	}
 	cfg.SuspendMinutes = minutes
-	if cfg.EmailCooldownHours <= 0 {
-		cfg.EmailCooldownHours = def.EmailCooldownHours
+	if cfg.SuspendHistoryDays <= 0 {
+		cfg.SuspendHistoryDays = def.SuspendHistoryDays
 	}
-	if cfg.ChargeAmount < 0 {
-		cfg.ChargeAmount = 0
+	clampAntiDistillInt(&cfg.SuspendHistoryDays, 1, 90)
+
+	if cfg.ChargePoints <= 0 {
+		cfg.ChargePoints = def.ChargePoints
 	}
-	if cfg.ChargeAmount > 100000 {
-		cfg.ChargeAmount = 100000
+	clampAntiDistillInt(&cfg.ChargePoints, 1, 10000)
+	clampAntiDistillInt(&cfg.ChargeAfterSuspend, 0, 100)
+	if cfg.ChargeMode != AntiDistillChargeModeLadder {
+		cfg.ChargeMode = AntiDistillChargeModeFixed
 	}
-	if cfg.ChargeSuspendHours <= 0 {
-		cfg.ChargeSuspendHours = def.ChargeSuspendHours
+	cfg.ChargeAmount = clampAntiDistillAmount(cfg.ChargeAmount)
+	ladder := make([]float64, 0, len(cfg.ChargeLadder))
+	for _, v := range cfg.ChargeLadder {
+		if v > 0 {
+			ladder = append(ladder, clampAntiDistillAmount(v))
+		}
+		if len(ladder) == 20 {
+			break
+		}
 	}
+	if len(ladder) == 0 {
+		ladder = def.ChargeLadder
+	}
+	cfg.ChargeLadder = ladder
+	if cfg.ChargeHistoryDays <= 0 {
+		cfg.ChargeHistoryDays = def.ChargeHistoryDays
+	}
+	clampAntiDistillInt(&cfg.ChargeHistoryDays, 1, 365)
+	if cfg.ChargeCooldownHours <= 0 {
+		cfg.ChargeCooldownHours = def.ChargeCooldownHours
+	}
+	clampAntiDistillInt(&cfg.ChargeCooldownHours, 1, 30*24)
+	clampAntiDistillInt(&cfg.ChargeSuspendHours, 0, 30*24)
+}
+
+func (cfg *AntiDistillConfig) pointsWindow() time.Duration {
+	return time.Duration(cfg.PointsWindowHours) * time.Hour
+}
+
+func (cfg *AntiDistillConfig) suspendHistoryWindow() time.Duration {
+	return time.Duration(cfg.SuspendHistoryDays) * 24 * time.Hour
+}
+
+func (cfg *AntiDistillConfig) chargeHistoryWindow() time.Duration {
+	return time.Duration(cfg.ChargeHistoryDays) * 24 * time.Hour
+}
+
+// chargeAmountFor 返回第 n 次（从 1 开始）扣款的金额。
+func (cfg *AntiDistillConfig) chargeAmountFor(n int) float64 {
+	if cfg.ChargeMode != AntiDistillChargeModeLadder || len(cfg.ChargeLadder) == 0 {
+		return cfg.ChargeAmount
+	}
+	if n < 1 {
+		n = 1
+	}
+	if n > len(cfg.ChargeLadder) {
+		n = len(cfg.ChargeLadder)
+	}
+	return cfg.ChargeLadder[n-1]
 }
 
 func (cfg *AntiDistillConfig) appliesTo(platform string, groupID *int64) bool {
@@ -207,6 +311,9 @@ type AntiDistillStore interface {
 	SuspensionCount(ctx context.Context, userID int64, window time.Duration) (int, error)
 	ListSuspended(ctx context.Context, now time.Time) ([]AntiDistillSuspension, error)
 	TryCooldown(ctx context.Context, key string, ttl time.Duration) (bool, error)
+	// AddHistory 记录一次事件（邮件、扣款等）并返回窗口内次数（含本次）；HistoryCount 只读计数。
+	AddHistory(ctx context.Context, kind string, userID int64, at time.Time, window time.Duration) (int, error)
+	HistoryCount(ctx context.Context, kind string, userID int64, at time.Time, window time.Duration) (int, error)
 	AddFingerprint(ctx context.Context, fingerprint string, ttl time.Duration) error
 	HasFingerprint(ctx context.Context, fingerprint string) (bool, error)
 	DeleteFingerprint(ctx context.Context, fingerprint string) (bool, error)
@@ -446,7 +553,7 @@ func (s *AntiDistillService) Check(ctx context.Context, c *gin.Context, input An
 			if finding.Points {
 				points = cfg.PointsParam
 			}
-			s.recordAsync(cfg, input, AntiDistillActionParamBlock, finding.Rule, points, finding.Detail, "")
+			s.recordAsync(cfg, input, AntiDistillActionParamBlock, finding.Rule, points, finding.Detail, trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes))
 			s.blocked.Add(1)
 			return &AntiDistillDecision{Blocked: true, StatusCode: http.StatusBadRequest, ErrorType: "invalid_request_error", Message: finding.ClientMessage, Rule: finding.Rule}
 		}
@@ -548,27 +655,33 @@ func (s *AntiDistillService) recordAsync(cfg *AntiDistillConfig, input AntiDisti
 }
 
 func (s *AntiDistillService) record(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, action, rule string, points int, detail, excerpt string) {
+	total := 0
+	counted := points > 0 && input.UserID > 0 && s.store != nil && cfg.Mode == AntiDistillModeEnforce
+	if counted {
+		member := input.RequestID
+		if member == "" {
+			member = uuid.NewString()
+		}
+		var err error
+		total, err = s.store.AddPoints(ctx, input.UserID, member+":"+action, points, s.now(), cfg.pointsWindow())
+		if err != nil {
+			slog.Warn("anti_distill.add_points_failed", "user_id", input.UserID, "error", err)
+			counted, total = false, 0
+		}
+	}
 	log := s.newLog(input, action, rule, points > 0, detail, excerpt)
+	// violation_count 记录本次命中后窗口内的累计积分，审核记录里可直接看到处罚进度。
+	log.ViolationCount = total
 	if s.logRepo != nil {
 		if err := s.logRepo.CreateLog(ctx, log); err != nil {
 			slog.Warn("anti_distill.create_log_failed", "request_id", input.RequestID, "action", action, "error", err)
 		}
 	}
 	slog.Info("anti_distill.hit", "request_id", input.RequestID, "user_id", input.UserID, "api_key_id", input.APIKeyID,
-		"group_id", contentModerationLogGroupID(input.GroupID), "action", action, "rule", rule, "points", points)
-	if points <= 0 || input.UserID <= 0 || s.store == nil || cfg.Mode != AntiDistillModeEnforce {
-		return
+		"group_id", contentModerationLogGroupID(input.GroupID), "action", action, "rule", rule, "points", points, "total", total)
+	if counted {
+		s.escalate(ctx, cfg, input, total)
 	}
-	member := input.RequestID
-	if member == "" {
-		member = uuid.NewString()
-	}
-	total, err := s.store.AddPoints(ctx, input.UserID, member+":"+action, points, s.now(), antiDistillPointsWindow)
-	if err != nil {
-		slog.Warn("anti_distill.add_points_failed", "user_id", input.UserID, "error", err)
-		return
-	}
-	s.escalate(ctx, cfg, input, total)
 }
 
 func (s *AntiDistillService) newLog(input AntiDistillCheckInput, action, rule string, flagged bool, detail, excerpt string) *ContentModerationLog {
@@ -595,25 +708,35 @@ func (s *AntiDistillService) newLog(input AntiDistillCheckInput, action, rule st
 	}
 }
 
-// escalate 按 24 小时积分与 7 天暂停次数决定处置等级。
+// escalate 按窗口积分与暂停次数决定处置等级：扣款 > 暂停 > 邮件提醒，各档可单独关闭。
 func (s *AntiDistillService) escalate(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, total int) {
-	if !cfg.PenaltiesEnabled || total < cfg.WarnPoints {
+	if !cfg.PenaltiesEnabled || s.store == nil {
 		return
 	}
 	if s.isExempt(ctx, input.UserID) {
 		slog.Info("anti_distill.penalty_skipped_exempt", "user_id", input.UserID, "points", total)
 		return
 	}
-	suspensions, err := s.store.SuspensionCount(ctx, input.UserID, antiDistillSuspendHistoryTTL)
+	suspensions, err := s.store.SuspensionCount(ctx, input.UserID, cfg.suspendHistoryWindow())
 	if err != nil {
 		slog.Warn("anti_distill.suspension_count_failed", "user_id", input.UserID, "error", err)
 	}
-	switch {
-	case total >= cfg.ChargePoints || suspensions >= cfg.ChargeAfterSuspend:
-		s.applyCharge(ctx, cfg, input, total, suspensions)
-	case total >= cfg.SuspendPoints:
-		s.applySuspend(ctx, cfg, input, total, suspensions)
-	default:
+	chargeDue := total >= cfg.ChargePoints || (cfg.ChargeAfterSuspend > 0 && suspensions >= cfg.ChargeAfterSuspend)
+	if chargeDue {
+		if cfg.ChargeEnabled && s.applyCharge(ctx, cfg, input, total) {
+			return
+		}
+		// 未开启扣款（或扣款冷却中）时按暂停阶梯最后一档处理
+		if cfg.SuspendEnabled {
+			s.applySuspend(ctx, cfg, input, total, suspensions, true)
+			return
+		}
+	}
+	if cfg.SuspendEnabled && total >= cfg.SuspendPoints {
+		s.applySuspend(ctx, cfg, input, total, suspensions, false)
+		return
+	}
+	if total >= cfg.WarnPoints {
 		s.applyWarn(ctx, cfg, input, total)
 	}
 }
@@ -634,44 +757,66 @@ func (s *AntiDistillService) isExempt(ctx context.Context, userID int64) bool {
 }
 
 func (s *AntiDistillService) applyWarn(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, total int) {
-	ok, err := s.store.TryCooldown(ctx, fmt.Sprintf("warn:%d", input.UserID), time.Duration(cfg.EmailCooldownHours)*time.Hour)
-	if err != nil || !ok {
+	// 提醒按“每小时最多 EmailMaxPerHour 次”节流：超出上限的命中不重复落处置记录、不重复发信。
+	warned, err := s.store.HistoryCount(ctx, antiDistillHistoryWarn, input.UserID, s.now(), time.Hour)
+	if err != nil || warned >= cfg.EmailMaxPerHour {
 		return
 	}
-	s.recordPenalty(ctx, input, AntiDistillLevelWarn, fmt.Sprintf("level=warn points_24h=%d", total))
-	s.sendPenaltyEmail(ctx, cfg, input, AntiDistillLevelWarn, total, time.Time{}, 0)
+	if _, err := s.store.AddHistory(ctx, antiDistillHistoryWarn, input.UserID, s.now(), time.Hour); err != nil {
+		slog.Warn("anti_distill.warn_history_failed", "user_id", input.UserID, "error", err)
+	}
+	sent := s.sendPenaltyEmail(ctx, cfg, input, AntiDistillLevelWarn, total, time.Time{}, 0)
+	s.recordPenalty(ctx, input, AntiDistillLevelWarn, fmt.Sprintf("level=warn points=%d window_hours=%d", total, cfg.PointsWindowHours), sent, total)
 }
 
-func (s *AntiDistillService) applySuspend(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, total, suspensions int) {
-	if until, ok, err := s.store.GetSuspension(ctx, input.UserID); err == nil && ok && until.After(s.now()) {
-		return // 暂停中不叠加
-	}
+func (s *AntiDistillService) applySuspend(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, total, suspensions int, longest bool) {
 	idx := suspensions
-	if idx >= len(cfg.SuspendMinutes) {
+	if longest || idx >= len(cfg.SuspendMinutes) {
 		idx = len(cfg.SuspendMinutes) - 1
 	}
-	until := s.now().Add(time.Duration(cfg.SuspendMinutes[idx]) * time.Minute)
-	count, err := s.store.Suspend(ctx, input.UserID, until, antiDistillSuspendHistoryTTL)
+	minutes := cfg.SuspendMinutes[idx]
+	now := s.now()
+	start := now
+	stacked := false
+	if current, ok, err := s.store.GetSuspension(ctx, input.UserID); err == nil && ok && current.After(now) {
+		if !cfg.SuspendStack {
+			return // 暂停中不叠加
+		}
+		start, stacked = current, true
+	}
+	until := start.Add(time.Duration(minutes) * time.Minute)
+	count, err := s.store.Suspend(ctx, input.UserID, until, cfg.suspendHistoryWindow())
 	if err != nil {
 		slog.Warn("anti_distill.suspend_failed", "user_id", input.UserID, "error", err)
 		return
 	}
-	s.recordPenalty(ctx, input, AntiDistillLevelSuspend, fmt.Sprintf("level=suspend minutes=%d until=%s points_24h=%d suspensions_7d=%d", cfg.SuspendMinutes[idx], until.Format(time.RFC3339), total, count))
-	s.sendPenaltyEmail(ctx, cfg, input, AntiDistillLevelSuspend, total, until, 0)
+	if cfg.ResetPointsAfterSuspend {
+		if err := s.store.ResetPoints(ctx, input.UserID); err != nil {
+			slog.Warn("anti_distill.reset_points_failed", "user_id", input.UserID, "error", err)
+		}
+	}
+	sent := s.sendPenaltyEmail(ctx, cfg, input, AntiDistillLevelSuspend, total, until, 0)
+	s.recordPenalty(ctx, input, AntiDistillLevelSuspend, fmt.Sprintf("level=suspend minutes=%d until=%s points=%d suspensions=%d/%dd stacked=%t",
+		minutes, until.Format(time.RFC3339), total, count, cfg.SuspendHistoryDays, stacked), sent, total)
 }
 
-func (s *AntiDistillService) applyCharge(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, total, suspensions int) {
-	if !cfg.ChargeEnabled || cfg.ChargeAmount <= 0 || s.userRepo == nil {
-		// 未开启扣款时按最长暂停处理
-		longest := *cfg
-		longest.SuspendMinutes = []int{cfg.SuspendMinutes[len(cfg.SuspendMinutes)-1]}
-		s.applySuspend(ctx, &longest, input, total, 0)
-		return
+// applyCharge 返回是否执行了扣款；冷却中、金额为 0 或无法扣款时返回 false 交给暂停处理。
+func (s *AntiDistillService) applyCharge(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, total int) bool {
+	if s.userRepo == nil {
+		return false
 	}
-	ok, err := s.store.TryCooldown(ctx, fmt.Sprintf("charge:%d", input.UserID), antiDistillChargeCooldown)
+	prior, err := s.store.HistoryCount(ctx, antiDistillHistoryCharge, input.UserID, s.now(), cfg.chargeHistoryWindow())
+	if err != nil {
+		slog.Warn("anti_distill.charge_count_failed", "user_id", input.UserID, "error", err)
+	}
+	nth := prior + 1
+	amount := cfg.chargeAmountFor(nth)
+	if amount <= 0 {
+		return false
+	}
+	ok, err := s.store.TryCooldown(ctx, fmt.Sprintf("charge:%d", input.UserID), time.Duration(cfg.ChargeCooldownHours)*time.Hour)
 	if err != nil || !ok {
-		s.applySuspend(ctx, cfg, input, total, suspensions)
-		return
+		return false
 	}
 	var deducted float64
 	repo, ok := s.userRepo.(availableBalanceDeductor)
@@ -679,7 +824,7 @@ func (s *AntiDistillService) applyCharge(ctx context.Context, cfg *AntiDistillCo
 		err = errors.New("user repository does not support available balance deduction")
 	} else {
 		// 只扣到 0 为止，不制造欠费
-		deducted, err = repo.DeductAvailableBalance(ctx, input.UserID, cfg.ChargeAmount)
+		deducted, err = repo.DeductAvailableBalance(ctx, input.UserID, amount)
 	}
 	if err != nil {
 		slog.Warn("anti_distill.charge_failed", "user_id", input.UserID, "error", err)
@@ -687,13 +832,30 @@ func (s *AntiDistillService) applyCharge(ctx context.Context, cfg *AntiDistillCo
 	}
 	if deducted > 0 {
 		s.afterBalanceChange(ctx, input.UserID, deducted, input.RequestID)
+		if _, err := s.store.AddHistory(ctx, antiDistillHistoryCharge, input.UserID, s.now(), cfg.chargeHistoryWindow()); err != nil {
+			slog.Warn("anti_distill.charge_history_failed", "user_id", input.UserID, "error", err)
+		}
 	}
-	until := s.now().Add(time.Duration(cfg.ChargeSuspendHours) * time.Hour)
-	if _, err := s.store.Suspend(ctx, input.UserID, until, antiDistillSuspendHistoryTTL); err != nil {
-		slog.Warn("anti_distill.charge_suspend_failed", "user_id", input.UserID, "error", err)
+	var until time.Time
+	if cfg.ChargeSuspendHours > 0 {
+		until = s.now().Add(time.Duration(cfg.ChargeSuspendHours) * time.Hour)
+		if _, err := s.store.Suspend(ctx, input.UserID, until, cfg.suspendHistoryWindow()); err != nil {
+			slog.Warn("anti_distill.charge_suspend_failed", "user_id", input.UserID, "error", err)
+		}
 	}
-	s.recordPenalty(ctx, input, AntiDistillLevelCharge, fmt.Sprintf("level=charge amount=%.2f deducted=%.2f until=%s points_24h=%d suspensions_7d=%d", cfg.ChargeAmount, deducted, until.Format(time.RFC3339), total, suspensions))
-	s.sendPenaltyEmail(ctx, cfg, input, AntiDistillLevelCharge, total, until, deducted)
+	if cfg.ResetPointsAfterCharge {
+		if err := s.store.ResetPoints(ctx, input.UserID); err != nil {
+			slog.Warn("anti_distill.reset_points_failed", "user_id", input.UserID, "error", err)
+		}
+	}
+	sent := s.sendPenaltyEmail(ctx, cfg, input, AntiDistillLevelCharge, total, until, deducted)
+	untilText := "-"
+	if !until.IsZero() {
+		untilText = until.Format(time.RFC3339)
+	}
+	s.recordPenalty(ctx, input, AntiDistillLevelCharge, fmt.Sprintf("level=charge mode=%s nth=%d amount=%.2f deducted=%.2f until=%s points=%d",
+		cfg.ChargeMode, nth, amount, deducted, untilText, total), sent, total)
+	return true
 }
 
 func (s *AntiDistillService) afterBalanceChange(ctx context.Context, userID int64, deducted float64, requestID string) {
@@ -723,12 +885,14 @@ func (s *AntiDistillService) afterBalanceChange(ctx context.Context, userID int6
 	}
 }
 
-func (s *AntiDistillService) recordPenalty(ctx context.Context, input AntiDistillCheckInput, level, detail string) {
-	slog.Warn("anti_distill.penalty", "user_id", input.UserID, "level", level, "detail", detail)
+func (s *AntiDistillService) recordPenalty(ctx context.Context, input AntiDistillCheckInput, level, detail string, emailSent bool, total int) {
+	slog.Warn("anti_distill.penalty", "user_id", input.UserID, "level", level, "detail", detail, "email_sent", emailSent)
 	if s.logRepo == nil {
 		return
 	}
 	log := s.newLog(input, AntiDistillActionPenalty, level, false, detail, "")
+	log.EmailSent = emailSent
+	log.ViolationCount = total
 	if err := s.logRepo.CreateLog(ctx, log); err != nil {
 		slog.Warn("anti_distill.penalty_log_failed", "user_id", input.UserID, "error", err)
 	}
@@ -736,9 +900,19 @@ func (s *AntiDistillService) recordPenalty(ctx context.Context, input AntiDistil
 
 // ---------- 邮件 ----------
 
-func (s *AntiDistillService) sendPenaltyEmail(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, level string, total int, until time.Time, deducted float64) {
+// sendPenaltyEmail 返回邮件是否实际发出。每个用户每小时最多 EmailMaxPerHour 封（各档合计）。
+func (s *AntiDistillService) sendPenaltyEmail(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, level string, total int, until time.Time, deducted float64) bool {
 	if !cfg.EmailEnabled || s.emailService == nil || strings.TrimSpace(input.UserEmail) == "" {
-		return
+		return false
+	}
+	if (level == AntiDistillLevelSuspend && !cfg.EmailOnSuspend) || (level == AntiDistillLevelCharge && !cfg.EmailOnCharge) {
+		return false
+	}
+	if s.store != nil {
+		sentLastHour, err := s.store.HistoryCount(ctx, antiDistillHistoryEmail, input.UserID, s.now(), time.Hour)
+		if err != nil || sentLastHour >= cfg.EmailMaxPerHour {
+			return false
+		}
 	}
 	site := "Sub2API"
 	if s.settingRepo != nil {
@@ -746,18 +920,25 @@ func (s *AntiDistillService) sendPenaltyEmail(ctx context.Context, cfg *AntiDist
 			site = strings.TrimSpace(name)
 		}
 	}
-	requestIDs := s.recentRequestIDs(ctx, input.UserID, 20)
+	requestIDs := s.recentRequestIDs(ctx, cfg, input.UserID, 20)
 	subject, body := buildAntiDistillEmail(site, level, input, total, until, deducted, requestIDs, cfg)
 	if err := s.emailService.SendEmail(ctx, input.UserEmail, subject, body); err != nil {
 		slog.Warn("anti_distill.email_failed", "user_id", input.UserID, "level", level, "error", err)
+		return false
 	}
+	if s.store != nil {
+		if _, err := s.store.AddHistory(ctx, antiDistillHistoryEmail, input.UserID, s.now(), time.Hour); err != nil {
+			slog.Warn("anti_distill.email_history_failed", "user_id", input.UserID, "error", err)
+		}
+	}
+	return true
 }
 
-func (s *AntiDistillService) recentRequestIDs(ctx context.Context, userID int64, limit int) []string {
+func (s *AntiDistillService) recentRequestIDs(ctx context.Context, cfg *AntiDistillConfig, userID int64, limit int) []string {
 	if s.store == nil || userID <= 0 {
 		return nil
 	}
-	members, err := s.store.RecentMembers(ctx, userID, s.now().Add(-antiDistillPointsWindow), limit)
+	members, err := s.store.RecentMembers(ctx, userID, s.now().Add(-cfg.pointsWindow()), limit)
 	if err != nil {
 		return nil
 	}
@@ -781,8 +962,11 @@ func buildAntiDistillEmail(site, level string, input AntiDistillCheckInput, tota
 		title = "服务已临时暂停"
 		action = fmt.Sprintf("您的账户 Claude 分组服务已暂停至 <b>%s</b>。", esc(until.Format("2006-01-02 15:04 MST")))
 	case AntiDistillLevelCharge:
-		title = "违约金扣除与服务暂停"
-		action = fmt.Sprintf("根据服务协议，已从账户余额扣除违约金 <b>%.2f</b>，并暂停 Claude 分组服务至 <b>%s</b>，转人工复核。", deducted, esc(until.Format("2006-01-02 15:04 MST")))
+		title = "违约金扣除"
+		action = fmt.Sprintf("根据服务协议，已从账户余额扣除违约金 <b>%.2f</b>。", deducted)
+		if !until.IsZero() {
+			action += fmt.Sprintf("Claude 分组服务暂停至 <b>%s</b>，转人工复核。", esc(until.Format("2006-01-02 15:04 MST")))
+		}
 	default:
 		title = "风险提醒"
 		action = "本次仅为提醒，服务未受影响。"
@@ -795,15 +979,22 @@ func buildAntiDistillEmail(site, level string, input AntiDistillCheckInput, tota
 	if ids.Len() == 0 && input.RequestID != "" {
 		ids.WriteString("<li><code>" + esc(input.RequestID) + "</code></li>")
 	}
+	steps := []string{"提醒"}
+	if cfg.SuspendEnabled {
+		steps = append(steps, fmt.Sprintf("暂停服务（%d 分钟起递增）", cfg.SuspendMinutes[0]))
+	}
+	if cfg.ChargeEnabled {
+		steps = append(steps, "扣除违约金")
+	}
 	body := fmt.Sprintf(`<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6">
 <p>您好，</p>
-<p>您的账户 <b>%s</b> 在过去 24 小时内的请求多次命中模型使用政策风险规则（提取模型推理过程 / 蒸馏模型输出 / 被上游判定为逆向复制模型输出），累计风险积分 <b>%d</b>。</p>
+<p>您的账户 <b>%s</b> 在过去 %d 小时内的请求多次命中模型使用政策风险规则（提取模型推理过程 / 蒸馏模型输出 / 被上游判定为逆向复制模型输出），累计风险积分 <b>%d</b>。</p>
 <p>%s</p>
 <p>涉及的请求号：</p><ul>%s</ul>
-<p>本服务禁止将模型用于蒸馏、提取推理过程或批量生成训练数据。继续命中将依次触发：警告 → 暂停服务（%d 分起递增）→ 扣除违约金 → 封禁账号。</p>
+<p>本服务禁止将模型用于蒸馏、提取推理过程或批量生成训练数据。继续命中将依次触发：%s。</p>
 <p>如有疑问，请直接回复本邮件申诉。</p>
 <p>— %s</p></div>`,
-		esc(input.UserEmail), total, action, ids.String(), cfg.SuspendMinutes[0], esc(site))
+		esc(input.UserEmail), cfg.PointsWindowHours, total, action, ids.String(), esc(strings.Join(steps, " → ")), esc(site))
 	return subject, body
 }
 
@@ -836,7 +1027,7 @@ func (s *AntiDistillService) Status(ctx context.Context) (*AntiDistillStatus, er
 				list[i].Email = u.Email
 			}
 		}
-		if pts, err := s.store.AddPoints(ctx, list[i].UserID, "", 0, s.now(), antiDistillPointsWindow); err == nil {
+		if pts, err := s.store.AddPoints(ctx, list[i].UserID, "", 0, s.now(), cfg.pointsWindow()); err == nil {
 			list[i].Points = pts
 		}
 	}

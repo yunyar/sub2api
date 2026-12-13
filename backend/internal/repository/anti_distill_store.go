@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -19,6 +20,7 @@ const (
 	antiDistillSuspendedIndexKey    = "anti_distill:suspended"  // ZSET member=user_id, score=until
 	antiDistillCooldownPrefix       = "anti_distill:cd:"
 	antiDistillFingerprintPrefix    = "anti_distill:fp:"
+	antiDistillHistoryPrefix        = "anti_distill:hist:" // ZSET <kind>:<user_id>，邮件/扣款等事件历史
 )
 
 type antiDistillStore struct {
@@ -232,4 +234,33 @@ func (s *antiDistillStore) DeleteFingerprint(ctx context.Context, fingerprint st
 	}
 	n, err := s.rdb.Del(ctx, antiDistillFingerprintPrefix+strings.TrimSpace(fingerprint)).Result()
 	return n > 0, err
+}
+
+func antiDistillHistoryKey(kind string, userID int64) string {
+	return antiDistillHistoryPrefix + kind + ":" + strconv.FormatInt(userID, 10)
+}
+
+// AddHistory 记录一次事件并返回窗口内次数（含本次）。
+func (s *antiDistillStore) AddHistory(ctx context.Context, kind string, userID int64, at time.Time, window time.Duration) (int, error) {
+	if err := s.ready(); err != nil {
+		return 0, err
+	}
+	key := antiDistillHistoryKey(kind, userID)
+	pipe := s.rdb.TxPipeline()
+	pipe.ZRemRangeByScore(ctx, key, "-inf", "("+strconv.FormatInt(at.Add(-window).UnixMilli(), 10))
+	pipe.ZAdd(ctx, key, redis.Z{Score: float64(at.UnixMilli()), Member: strconv.FormatInt(at.UnixNano(), 10) + ":" + uuid.NewString()[:8]})
+	pipe.Expire(ctx, key, window+time.Hour)
+	count := pipe.ZCount(ctx, key, strconv.FormatInt(at.Add(-window).UnixMilli(), 10), "+inf")
+	if _, err := pipe.Exec(ctx); err != nil {
+		return 0, err
+	}
+	return int(count.Val()), nil
+}
+
+func (s *antiDistillStore) HistoryCount(ctx context.Context, kind string, userID int64, at time.Time, window time.Duration) (int, error) {
+	if err := s.ready(); err != nil {
+		return 0, err
+	}
+	n, err := s.rdb.ZCount(ctx, antiDistillHistoryKey(kind, userID), strconv.FormatInt(at.Add(-window).UnixMilli(), 10), "+inf").Result()
+	return int(n), err
 }

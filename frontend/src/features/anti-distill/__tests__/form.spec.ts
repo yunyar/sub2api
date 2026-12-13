@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest'
+import type { AntiDistillConfig } from '@/api/admin/antiDistill'
+import { AntiDistillFormError, buildAntiDistillPreview, fromAntiDistillForm, toAntiDistillForm } from '../form'
+
+const t = (key: string, params?: Record<string, unknown>) => (params ? `${key}${JSON.stringify(params)}` : key)
+
+const config: AntiDistillConfig = {
+  enabled: true,
+  mode: 'enforce',
+  group_ids: [],
+  block_invalid_params: true,
+  prompt_rules_enabled: true,
+  custom_patterns: ['foo', 'bar'],
+  fingerprint_enabled: true,
+  fingerprint_ttl_days: 30,
+  block_message: 'blocked',
+  points_param: 1,
+  points_prompt: 2,
+  points_fingerprint: 2,
+  points_upstream_refusal: 3,
+  points_window_hours: 24,
+  penalties_enabled: true,
+  email_enabled: true,
+  warn_points: 3,
+  email_max_per_hour: 1,
+  email_on_suspend: true,
+  email_on_charge: true,
+  suspend_enabled: true,
+  suspend_points: 8,
+  suspend_minutes: [10, 30, 60],
+  suspend_history_days: 7,
+  suspend_stack: false,
+  reset_points_after_suspend: false,
+  charge_enabled: false,
+  charge_points: 15,
+  charge_after_suspensions: 3,
+  charge_mode: 'fixed',
+  charge_amount: 50,
+  charge_ladder: [50, 100, 200],
+  charge_history_days: 30,
+  charge_cooldown_hours: 24,
+  charge_suspend_hours: 24,
+  reset_points_after_charge: true,
+  exempt_admins: true,
+  exempt_user_ids: [1, 2],
+}
+
+describe('anti-distill form', () => {
+  it('round-trips config through the form', () => {
+    const form = toAntiDistillForm(config)
+    expect(form.suspend_minutes).toBe('10,30,60')
+    expect(form.custom_patterns).toBe('foo\nbar')
+    expect(fromAntiDistillForm(form)).toEqual(config)
+  })
+
+  it('accepts Chinese commas and spaces in lists', () => {
+    const form = { ...toAntiDistillForm(config), suspend_minutes: '5， 15 45', charge_ladder: '20.5,40' }
+    const out = fromAntiDistillForm(form)
+    expect(out.suspend_minutes).toEqual([5, 15, 45])
+    expect(out.charge_ladder).toEqual([20.5, 40])
+  })
+
+  it('rejects invalid list values with the field name', () => {
+    const form = { ...toAntiDistillForm(config), suspend_minutes: '10,abc' }
+    expect(() => fromAntiDistillForm(form)).toThrow(AntiDistillFormError)
+    try {
+      fromAntiDistillForm({ ...toAntiDistillForm(config), group_ids: '1.5' })
+    } catch (err) {
+      expect((err as AntiDistillFormError).field).toBe('group_ids')
+    }
+  })
+
+  it('previews the configured penalty plan', () => {
+    const lines = buildAntiDistillPreview(config, t)
+    expect(lines[0]).toContain('preview.window')
+    expect(lines[1]).toContain('"max":1')
+    expect(lines[2]).toContain('10 → 30 → 60')
+    expect(lines[3]).toBe('admin.antiDistill.preview.chargeOff')
+
+    const ladder = buildAntiDistillPreview({ ...config, charge_enabled: true, charge_mode: 'ladder', charge_suspend_hours: 0 }, t)
+    expect(ladder[3]).toContain('50.00 → 100.00 → 200.00')
+    expect(ladder[3]).toContain('"suspend":""')
+    expect(buildAntiDistillPreview({ ...config, penalties_enabled: false }, t)).toEqual(['admin.antiDistill.preview.penaltiesOff'])
+  })
+})

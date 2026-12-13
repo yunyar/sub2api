@@ -305,7 +305,10 @@
                 </tr>
                 <template v-else>
                   <tr v-for="row in logs" :key="row.id" class="hover:bg-gray-50 dark:hover:bg-dark-700/60">
-                    <td class="whitespace-nowrap px-5 py-4 text-sm text-gray-700 dark:text-gray-300">{{ formatDateTime(row.created_at) }}</td>
+                    <td class="whitespace-nowrap px-5 py-4 text-sm text-gray-700 dark:text-gray-300">
+                      <div>{{ formatDateTime(row.created_at) }}</div>
+                      <div v-if="row.request_id" class="font-mono text-xs text-gray-400" :title="row.request_id" data-test="log-request-id">{{ row.request_id }}</div>
+                    </td>
                     <td class="whitespace-nowrap px-5 py-4 text-sm text-gray-700 dark:text-gray-300">{{ row.group_name || '-' }}</td>
                     <td class="whitespace-nowrap px-5 py-4 text-sm text-gray-700 dark:text-gray-300">
                       <div>{{ row.user_email || '-' }}</div>
@@ -324,7 +327,10 @@
                     <td class="whitespace-nowrap px-5 py-4 text-sm text-gray-700 dark:text-gray-300">
                       <div>{{ row.highest_category || '-' }}</div>
                       <div class="text-xs text-gray-400">{{ percent(row.highest_score) }}</div>
-                      <div v-if="row.matched_keyword" class="mt-0.5 text-xs font-medium text-red-600 dark:text-red-300" :title="t('admin.riskControl.matchedKeyword') + ': ' + row.matched_keyword">
+                      <div v-if="isAntiDistillLog(row)" class="mt-0.5 max-w-xs whitespace-normal text-xs font-medium text-red-600 dark:text-red-300" :title="antiDistillView(row).reason" data-test="log-distill-reason">
+                        {{ antiDistillView(row).reason }}
+                      </div>
+                      <div v-else-if="row.matched_keyword" class="mt-0.5 text-xs font-medium text-red-600 dark:text-red-300" :title="t('admin.riskControl.matchedKeyword') + ': ' + row.matched_keyword">
                         {{ t('admin.riskControl.matchedKeyword') }}: {{ row.matched_keyword }}
                       </div>
                     </td>
@@ -1086,6 +1092,8 @@
         </template>
       </BaseDialog>
 
+      <AntiDistillRecordDialog :row="antiDistillDetailRow" @close="antiDistillDetailRow = null" />
+
       <BaseDialog
         :show="inputDetailRow !== null"
         :title="t('admin.riskControl.inputDetailTitle')"
@@ -1165,6 +1173,8 @@ import Toggle from '@/components/common/Toggle.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
+import AntiDistillRecordDialog from '@/features/anti-distill/AntiDistillRecordDialog.vue'
+import { antiDistillToneClass, describeAntiDistillLog, isAntiDistillLog } from '@/utils/antiDistillLog'
 import { adminAPI } from '@/api/admin'
 import type {
   ContentModerationAPIKeyLoad,
@@ -1480,6 +1490,7 @@ const resultOptions = computed<SelectOption[]>(() => [
   { value: 'blocked', label: t('admin.riskControl.result.blocked') },
   { value: 'pass', label: t('admin.riskControl.result.pass') },
   { value: 'error', label: t('admin.riskControl.result.error') },
+  { value: 'distill', label: t('admin.riskControl.result.distill') },
 ])
 
 const endpointOptions = computed<SelectOption[]>(() => [
@@ -2000,10 +2011,27 @@ function canUnbanRow(row: ContentModerationLog): boolean {
 }
 
 function inputSummaryText(row: ContentModerationLog): string {
+  if (isAntiDistillLog(row)) return row.input_excerpt || antiDistillView(row).reason || '-'
   return row.input_excerpt || row.error || '-'
 }
 
+const antiDistillDetailRow = ref<ContentModerationLog | null>(null)
+const antiDistillViewCache = new WeakMap<ContentModerationLog, ReturnType<typeof describeAntiDistillLog>>()
+
+function antiDistillView(row: ContentModerationLog) {
+  let view = antiDistillViewCache.get(row)
+  if (!view) {
+    view = describeAntiDistillLog(row, t)
+    antiDistillViewCache.set(row, view)
+  }
+  return view
+}
+
 function openInputDetail(row: ContentModerationLog) {
+  if (isAntiDistillLog(row)) {
+    antiDistillDetailRow.value = row
+    return
+  }
   inputDetailRow.value = row
 }
 
@@ -2256,6 +2284,7 @@ function modeDescription(mode: ModerationMode): string {
 }
 
 function resultLabel(row: ContentModerationLog): string {
+  if (isAntiDistillLog(row)) return antiDistillView(row).label
   if (row.action === 'cyber_policy') return t('admin.riskControl.action.cyberPolicy')
   if (row.action === 'image_safety') return t('admin.riskControl.action.imageSafety')
   if (row.action === 'keyword_block') return t('admin.riskControl.action.keywordBlock')
@@ -2266,6 +2295,7 @@ function resultLabel(row: ContentModerationLog): string {
 }
 
 function resultBadgeClass(row: ContentModerationLog): string {
+  if (isAntiDistillLog(row)) return antiDistillToneClass(antiDistillView(row).tone)
   if (row.action === 'block' || row.action === 'keyword_block' || row.action === 'cyber_policy') return 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
   // image_safety stores the upstream rejection in `error`; it is a log-only hit, not an audit failure.
   if (row.action === 'image_safety') return 'bg-pink-100 text-pink-700 dark:bg-pink-900/30 dark:text-pink-300'
@@ -2465,6 +2495,9 @@ function parseBlockedKeywords(value: string): string[] {
 }
 
 function violationCountText(row: ContentModerationLog): string {
+  if (isAntiDistillLog(row)) {
+    return row.violation_count ? t('admin.antiDistill.table.points') + ' ' + row.violation_count : '-'
+  }
   if (!row.flagged) return '-'
   if (row.violation_count === 0) return t('admin.riskControl.violationNotCounted')
   return t('admin.riskControl.violationCount', { count: row.violation_count || 1 })
@@ -2486,6 +2519,11 @@ function formatNumber(value: number): string {
 }
 
 onMounted(() => {
+  // 支持从防蒸馏页跳转时带上 ?result=distill 直接筛选
+  const initialResult = new URLSearchParams(window.location.search).get('result')
+  if (initialResult && resultOptions.value.some((option) => option.value === initialResult)) {
+    filters.result = initialResult
+  }
   void loadAll()
   statusTimer = window.setInterval(() => {
     void loadStatus(true)

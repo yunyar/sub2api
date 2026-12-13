@@ -525,6 +525,7 @@ export default {
         blocked: 'Blocked',
         pass: 'Pass',
         error: 'Error',
+        distill: 'Anti-distillation',
       },
       action: {
         block: 'Blocked',

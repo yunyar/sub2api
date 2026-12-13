@@ -63,7 +63,7 @@ func TestBuildContentModerationLogWhere_BlockedIncludesAllBlockActions(t *testin
 
 	require.Empty(t, args)
 	sql := strings.Join(where, " AND ")
-	require.Contains(t, sql, "l.action IN ('block', 'keyword_block', 'hash_block')")
+	require.Contains(t, sql, "l.action IN ('block', 'keyword_block', 'hash_block', 'distill_param_block', 'distill_prompt_block', 'distill_fp_block')")
 	require.NotContains(t, sql, "l.action = 'block'")
 }
 
@@ -74,6 +74,35 @@ func TestBuildContentModerationLogWhere_ErrorExcludesImageSafetyEvidence(t *test
 	sql := strings.Join(where, " AND ")
 	require.Contains(t, sql, "l.error <> ''")
 	require.Contains(t, sql, "l.action <> '"+service.ContentModerationActionImageSafety+"'")
+}
+
+func TestBuildContentModerationLogWhere_AntiDistillFilterAndExclusions(t *testing.T) {
+	where, _ := buildContentModerationLogWhere(service.ContentModerationLogFilter{Result: "distill"})
+	require.Contains(t, strings.Join(where, " AND "), "l.mode = 'anti_distill'")
+
+	where, _ = buildContentModerationLogWhere(service.ContentModerationLogFilter{Result: "error"})
+	require.Contains(t, strings.Join(where, " AND "), "l.mode <> 'anti_distill'", "防蒸馏命中原因不算审核错误")
+
+	where, _ = buildContentModerationLogWhere(service.ContentModerationLogFilter{Result: "pass"})
+	require.Contains(t, strings.Join(where, " AND "), "l.mode <> 'anti_distill'")
+}
+
+func TestContentModerationRepositoryCountFlaggedByUserSince_ExcludesAntiDistill(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := NewContentModerationRepository(db)
+	since := time.Now().Add(-time.Hour)
+	mock.ExpectQuery(regexp.QuoteMeta("AND mode <> 'anti_distill'")).
+		WithArgs(int64(1001), since, false).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+
+	count, err := repo.CountFlaggedByUserSince(context.Background(), 1001, since, false)
+
+	require.NoError(t, err)
+	require.Equal(t, 0, count)
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestContentModerationRepositoryCountFlaggedByUserSince_ExcludesHashBlock(t *testing.T) {

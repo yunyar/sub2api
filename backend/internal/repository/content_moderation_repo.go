@@ -199,6 +199,7 @@ func (r *contentModerationRepository) CountFlaggedByUserSince(ctx context.Contex
 	// SQL 中的 'cyber_policy' 字面量须与 service.ContentModerationActionCyberPolicy 保持一致。
 	// 'cyber_log_only' matches service.ContentModerationModeCyberLogOnly; these
 	// events remain evidence but never become penalties after allowlist removal.
+	// 'anti_distill' 记录由防蒸馏服务按自己的积分阶梯处置，不计入内容审核的自动封禁次数。
 	var count int
 	err := r.db.QueryRowContext(ctx, `
 WITH last_auto_ban AS (
@@ -213,6 +214,7 @@ WHERE user_id = $1
   AND action <> 'hash_block'
   AND mode <> 'cyber_log_only'
   AND mode <> 'risk_control_log_only'
+  AND mode <> 'anti_distill'
   AND ($3::bool IS FALSE OR action <> 'cyber_policy')
   AND created_at >= $2
   AND created_at > COALESCE((SELECT at FROM last_auto_ban), '-infinity'::timestamptz)
@@ -276,13 +278,17 @@ func buildContentModerationLogWhere(filter service.ContentModerationLogFilter) (
 	case "hit", "flagged":
 		where = append(where, "l.flagged = TRUE")
 	case "blocked", "block":
-		where = append(where, "l.action IN ('block', 'keyword_block', 'hash_block')")
+		where = append(where, "l.action IN ('block', 'keyword_block', 'hash_block', 'distill_param_block', 'distill_prompt_block', 'distill_fp_block')")
+	case "distill", "anti_distill":
+		// 防蒸馏前置拦截、上游拒答与处置记录（mode 与 service.antiDistillLogMode 一致）
+		where = append(where, "l.mode = 'anti_distill'")
 	case "pass", "allow":
-		where = append(where, "l.flagged = FALSE AND l.error = ''")
+		where = append(where, "l.flagged = FALSE AND l.error = '' AND l.mode <> 'anti_distill'")
 	case "error":
 		// image_safety keeps the upstream rejection in error; it is a hit, not an
 		// audit failure. Literal must match service.ContentModerationActionImageSafety.
-		where = append(where, "l.error <> '' AND l.action <> 'image_safety'")
+		// anti_distill 记录把命中原因写在 error 中，同样不是审核失败。
+		where = append(where, "l.error <> '' AND l.action <> 'image_safety' AND l.mode <> 'anti_distill'")
 	}
 	if filter.GroupID != nil {
 		add("l.group_id = $%d", *filter.GroupID)
