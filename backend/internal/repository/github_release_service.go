@@ -178,9 +178,11 @@ func (c *githubReleaseClient) FetchBranchCommit(ctx context.Context, repo, branc
 // HasPublishedCustomImage requires the latest matching run for every required
 // workflow to have succeeded. Do not filter the request to completed runs: a
 // newer running retry must keep the image unavailable until it succeeds.
+// Runs are matched by branch as well as commit: the same commit pushed to a
+// feature branch triggers its own runs, which must not shadow the update branch.
 func (c *githubReleaseClient) HasPublishedCustomImage(ctx context.Context, repo, branch, commit string) (bool, error) {
 	for _, workflow := range []string{"backend-ci.yml", "security-scan.yml", "community-image.yml"} {
-		apiURL := fmt.Sprintf("https://api.github.com/repos/%s/actions/workflows/%s/runs?head_sha=%s&per_page=100", repo, workflow, url.QueryEscape(commit))
+		apiURL := fmt.Sprintf("https://api.github.com/repos/%s/actions/workflows/%s/runs?head_sha=%s&branch=%s&per_page=100", repo, workflow, url.QueryEscape(commit), url.QueryEscape(branch))
 		req, err := c.newAPIRequest(ctx, apiURL)
 		if err != nil {
 			return false, err
@@ -206,7 +208,15 @@ func (c *githubReleaseClient) HasPublishedCustomImage(ctx context.Context, repo,
 		if decodeErr != nil {
 			return false, decodeErr
 		}
-		if len(result.WorkflowRuns) == 0 || !strings.EqualFold(result.WorkflowRuns[0].HeadSHA, commit) || result.WorkflowRuns[0].HeadBranch != branch || result.WorkflowRuns[0].Conclusion != "success" {
+		// Runs are newest first; take the newest run on the update branch for this commit.
+		latestIndex := -1
+		for i, run := range result.WorkflowRuns {
+			if strings.EqualFold(run.HeadSHA, commit) && run.HeadBranch == branch {
+				latestIndex = i
+				break
+			}
+		}
+		if latestIndex < 0 || result.WorkflowRuns[latestIndex].Conclusion != "success" {
 			return false, nil
 		}
 	}

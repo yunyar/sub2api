@@ -125,6 +125,16 @@ func TestGitHubReleaseClientHasPublishedCustomImageRequiresLatestSuccessfulMatch
 			want: false,
 		},
 		{
+			name: "newer run of the same commit on another branch does not shadow the update branch",
+			body: `{"workflow_runs":[{"head_sha":"5f6acdd1bb9d11bd26bf3447203f881198c24988","head_branch":"feat/anti-distillation","conclusion":"success"},{"head_sha":"5f6acdd1bb9d11bd26bf3447203f881198c24988","head_branch":"custom/community-qrcode","conclusion":"success"}]}`,
+			want: true,
+		},
+		{
+			name: "failing run on another branch is ignored but update branch must still succeed",
+			body: `{"workflow_runs":[{"head_sha":"5f6acdd1bb9d11bd26bf3447203f881198c24988","head_branch":"feat/x","conclusion":"failure"},{"head_sha":"5f6acdd1bb9d11bd26bf3447203f881198c24988","head_branch":"custom/community-qrcode","conclusion":"failure"}]}`,
+			want: false,
+		},
+		{
 			name: "different branch is rejected",
 			body: `{"workflow_runs":[{"head_sha":"5f6acdd1bb9d11bd26bf3447203f881198c24988","head_branch":"main","conclusion":"success"}]}`,
 			want: false,
@@ -139,6 +149,7 @@ func TestGitHubReleaseClientHasPublishedCustomImageRequiresLatestSuccessfulMatch
 				require.Contains(t, r.URL.Path, "/repos/yunyar/sub2api/actions/workflows/")
 				require.Contains(t, r.URL.Path, "/runs")
 				require.Equal(t, commit, r.URL.Query().Get("head_sha"))
+				require.Equal(t, branch, r.URL.Query().Get("branch"))
 				require.Empty(t, r.URL.Query().Get("status"))
 				_, _ = w.Write([]byte(tt.body))
 			}))
