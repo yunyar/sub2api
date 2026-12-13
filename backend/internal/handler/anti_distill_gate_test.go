@@ -5,16 +5,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
-	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -59,12 +57,65 @@ func (r *antiDistillGateSettingRepo) Delete(_ context.Context, key string) error
 	return nil
 }
 
+// antiDistillGateStore 是 service.AntiDistillStore 的内存实现；handler 包不允许依赖 repository/redis。
+type antiDistillGateStore struct {
+	mu        sync.Mutex
+	suspended map[int64]time.Time
+}
+
+func (s *antiDistillGateStore) AddPoints(context.Context, int64, string, int, time.Time, time.Duration) (int, error) {
+	return 0, nil
+}
+func (s *antiDistillGateStore) RecentMembers(context.Context, int64, time.Time, int) ([]string, error) {
+	return nil, nil
+}
+func (s *antiDistillGateStore) ResetPoints(context.Context, int64) error { return nil }
+func (s *antiDistillGateStore) GetSuspension(_ context.Context, userID int64) (time.Time, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	until, ok := s.suspended[userID]
+	return until, ok && until.After(time.Now()), nil
+}
+func (s *antiDistillGateStore) Suspend(_ context.Context, userID int64, until time.Time, _ time.Duration) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.suspended[userID] = until
+	return 1, nil
+}
+func (s *antiDistillGateStore) Unsuspend(_ context.Context, userID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.suspended, userID)
+	return nil
+}
+func (s *antiDistillGateStore) SuspensionCount(context.Context, int64, time.Duration) (int, error) {
+	return 0, nil
+}
+func (s *antiDistillGateStore) ListSuspended(context.Context, time.Time) ([]service.AntiDistillSuspension, error) {
+	return nil, nil
+}
+func (s *antiDistillGateStore) TryCooldown(context.Context, string, time.Duration) (bool, error) {
+	return true, nil
+}
+func (s *antiDistillGateStore) AddHistory(context.Context, string, int64, time.Time, time.Duration) (int, error) {
+	return 1, nil
+}
+func (s *antiDistillGateStore) HistoryCount(context.Context, string, int64, time.Time, time.Duration) (int, error) {
+	return 0, nil
+}
+func (s *antiDistillGateStore) AddFingerprint(context.Context, string, time.Duration) error {
+	return nil
+}
+func (s *antiDistillGateStore) HasFingerprint(context.Context, string) (bool, error) {
+	return false, nil
+}
+func (s *antiDistillGateStore) DeleteFingerprint(context.Context, string) (bool, error) {
+	return false, nil
+}
+
 func newAntiDistillGate(t *testing.T) (*service.ContentModerationService, service.AntiDistillStore) {
 	t.Helper()
-	server := miniredis.RunT(t)
-	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { _ = client.Close() })
-	store := repository.NewAntiDistillStore(client)
+	store := &antiDistillGateStore{suspended: map[int64]time.Time{}}
 	cm := service.NewContentModerationService(nil, nil, nil, nil, nil, nil, nil, nil)
 	service.NewAntiDistillService(&antiDistillGateSettingRepo{values: map[string]string{}}, store, nil, nil, nil, nil, nil, nil, cm)
 	require.NotNil(t, cm.AntiDistill())

@@ -191,9 +191,9 @@ func antiDistillJoinText(content gjson.Result) string {
 			return true
 		}
 		if b.Len() > 0 {
-			b.WriteByte('\n')
+			_ = b.WriteByte('\n')
 		}
-		b.WriteString(part.Get("text").String())
+		_, _ = b.WriteString(part.Get("text").String())
 		return b.Len() < antiDistillMaxScanBytes
 	})
 	return b.String()
@@ -283,7 +283,7 @@ func sanitizeAntiDistillToken(s string) string {
 	var b strings.Builder
 	for _, r := range s {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
-			b.WriteRune(r)
+			_, _ = b.WriteRune(r)
 		}
 		if b.Len() >= 32 {
 			break

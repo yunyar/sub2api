@@ -82,8 +82,10 @@ func (s *antiDistillStore) RecentMembers(ctx context.Context, userID int64, sinc
 		limit = 20
 	}
 	key := antiDistillPointsKeyPrefix + strconv.FormatInt(userID, 10)
-	vals, err := s.rdb.ZRevRangeByScore(ctx, key, &redis.ZRangeBy{
-		Min: strconv.FormatInt(since.Unix(), 10), Max: "+inf", Count: int64(limit),
+	vals, err := s.rdb.ZRangeArgs(ctx, redis.ZRangeArgs{
+		// ZRANGE ... BYSCORE REV 要求 start 为上界、stop 为下界（新到旧）
+		Key: key, Start: "+inf", Stop: strconv.FormatInt(since.Unix(), 10),
+		ByScore: true, Rev: true, Count: int64(limit),
 	}).Result()
 	if err != nil {
 		return nil, err

@@ -974,10 +974,10 @@ func buildAntiDistillEmail(site, level string, input AntiDistillCheckInput, tota
 	subject := fmt.Sprintf("[%s] 防蒸馏%s / Anti-distillation notice", sanitizeEmailHeader(site), title)
 	var ids strings.Builder
 	for _, id := range requestIDs {
-		ids.WriteString("<li><code>" + esc(id) + "</code></li>")
+		_, _ = ids.WriteString("<li><code>" + esc(id) + "</code></li>")
 	}
 	if ids.Len() == 0 && input.RequestID != "" {
-		ids.WriteString("<li><code>" + esc(input.RequestID) + "</code></li>")
+		_, _ = ids.WriteString("<li><code>" + esc(input.RequestID) + "</code></li>")
 	}
 	steps := []string{"提醒"}
 	if cfg.SuspendEnabled {

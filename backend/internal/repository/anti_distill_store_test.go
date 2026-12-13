@@ -15,7 +15,9 @@ func newAntiDistillTestStore(t *testing.T) (*antiDistillStore, *miniredis.Minire
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
-	return NewAntiDistillStore(client).(*antiDistillStore), server
+	store, ok := NewAntiDistillStore(client).(*antiDistillStore)
+	require.True(t, ok)
+	return store, server
 }
 
 func TestAntiDistillStorePointsSlidingWindow(t *testing.T) {
