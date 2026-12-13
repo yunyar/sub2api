@@ -2,7 +2,9 @@ package handler
 
 import (
 	"crypto/sha256"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
@@ -74,6 +76,10 @@ func runSecurityAudit(c *gin.Context, reqLog *zap.Logger, coordinator *securitya
 		if completed, exists := c.Get(securityAuditCompletedContextKey); exists && completed == true {
 			return nil
 		}
+	}
+	// 防蒸馏前置检查（仅 Claude 分组）：在选号之前执行，命中则请求不会打到上游账号。
+	if decision := runAntiDistill(c, reqLog, legacy, apiKey, subject, protocol, model, body); decision != nil {
+		return decision
 	}
 	if coordinator == nil {
 		legacyDecision := runContentModeration(c, reqLog, legacy, apiKey, subject, protocol, model, body)
@@ -210,4 +216,36 @@ func cloneSecurityAuditGroupID(value *int64) *int64 {
 	}
 	cloned := *value
 	return &cloned
+}
+
+func runAntiDistill(c *gin.Context, reqLog *zap.Logger, legacy *service.ContentModerationService, apiKey *service.APIKey, subject middleware2.AuthSubject, protocol, model string, body []byte) *securityaudit.Decision {
+	svc := legacy.AntiDistill()
+	if svc == nil || c == nil || c.Request == nil {
+		return nil
+	}
+	in := buildContentModerationInput(c, apiKey, subject, protocol, model, body)
+	result := svc.Check(c.Request.Context(), c, service.AntiDistillCheckInput{
+		RequestID: in.RequestID, UserID: in.UserID, UserEmail: in.UserEmail, APIKeyID: in.APIKeyID, APIKeyName: in.APIKeyName,
+		GroupID: in.GroupID, GroupName: in.GroupName, Platform: in.Provider, Endpoint: in.Endpoint, Protocol: in.Protocol,
+		Model: in.Model, Body: body,
+	})
+	if result == nil || !result.Blocked {
+		return nil
+	}
+	if result.RetryAfter > 0 {
+		c.Header("Retry-After", strconv.Itoa(int(math.Ceil(result.RetryAfter.Seconds()))))
+	}
+	if reqLog != nil {
+		reqLog.Info("anti_distill.blocked",
+			zap.String("request_id", in.RequestID), zap.Int64("user_id", in.UserID), zap.Int64("api_key_id", in.APIKeyID),
+			zap.Int64p("group_id", in.GroupID), zap.String("rule", result.Rule), zap.Int("status", result.StatusCode))
+	}
+	return &securityaudit.Decision{
+		Kind: securityaudit.DecisionBlock, HTTPStatus: result.StatusCode, ErrorCode: result.ErrorType, ClientMessage: result.Message,
+		Legacy: &securityaudit.LegacyDecision{
+			Blocked: true, Flagged: !result.Suspended, Message: result.Message, StatusCode: result.StatusCode,
+			ErrorCode: result.ErrorType, Action: "anti_distill_" + result.Rule,
+		},
+		AllowNextStage: false,
+	}
 }

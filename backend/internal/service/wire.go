@@ -1022,6 +1022,7 @@ var ProviderSet = wire.NewSet(
 	NewModelPricingResolver,
 	NewModelPlazaService,
 	NewContentModerationService,
+	NewAntiDistillService,
 	NewAffiliateService,
 	ProvidePaymentConfigService,
 	ProvidePaymentService,

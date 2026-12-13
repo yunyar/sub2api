@@ -1,0 +1,235 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/redis/go-redis/v9"
+)
+
+const (
+	antiDistillPointsKeyPrefix      = "anti_distill:pts:"       // ZSET member=<request_id>:<action>|<points>, score=unix 秒
+	antiDistillSuspendKeyPrefix     = "anti_distill:susp:"      // STRING until(unix 秒)，TTL = 剩余时长
+	antiDistillSuspendHistoryPrefix = "anti_distill:susp_hist:" // ZSET 暂停历史
+	antiDistillSuspendedIndexKey    = "anti_distill:suspended"  // ZSET member=user_id, score=until
+	antiDistillCooldownPrefix       = "anti_distill:cd:"
+	antiDistillFingerprintPrefix    = "anti_distill:fp:"
+)
+
+type antiDistillStore struct {
+	rdb *redis.Client
+}
+
+func NewAntiDistillStore(rdb *redis.Client) service.AntiDistillStore {
+	return &antiDistillStore{rdb: rdb}
+}
+
+func (s *antiDistillStore) ready() error {
+	if s == nil || s.rdb == nil {
+		return errors.New("redis unavailable")
+	}
+	return nil
+}
+
+// AddPoints 写入一次违规积分并返回窗口内总分；points=0 时只读取总分。
+func (s *antiDistillStore) AddPoints(ctx context.Context, userID int64, member string, points int, at time.Time, window time.Duration) (int, error) {
+	if err := s.ready(); err != nil {
+		return 0, err
+	}
+	key := antiDistillPointsKeyPrefix + strconv.FormatInt(userID, 10)
+	pipe := s.rdb.TxPipeline()
+	pipe.ZRemRangeByScore(ctx, key, "-inf", strconv.FormatInt(at.Add(-window).Unix(), 10))
+	if points > 0 {
+		pipe.ZAdd(ctx, key, redis.Z{Score: float64(at.Unix()), Member: fmt.Sprintf("%s|%d", member, points)})
+		pipe.Expire(ctx, key, window+time.Hour)
+	}
+	all := pipe.ZRange(ctx, key, 0, -1)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return 0, err
+	}
+	total := 0
+	for _, m := range all.Val() {
+		total += antiDistillMemberPoints(m)
+	}
+	return total, nil
+}
+
+func antiDistillMemberPoints(member string) int {
+	i := strings.LastIndex(member, "|")
+	if i < 0 {
+		return 0
+	}
+	n, err := strconv.Atoi(member[i+1:])
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// RecentMembers 返回窗口内最近的事件（新到旧），已去掉积分后缀。
+func (s *antiDistillStore) RecentMembers(ctx context.Context, userID int64, since time.Time, limit int) ([]string, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	key := antiDistillPointsKeyPrefix + strconv.FormatInt(userID, 10)
+	vals, err := s.rdb.ZRevRangeByScore(ctx, key, &redis.ZRangeBy{
+		Min: strconv.FormatInt(since.Unix(), 10), Max: "+inf", Count: int64(limit),
+	}).Result()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(vals))
+	for _, v := range vals {
+		if i := strings.LastIndex(v, "|"); i >= 0 {
+			v = v[:i]
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func (s *antiDistillStore) ResetPoints(ctx context.Context, userID int64) error {
+	if err := s.ready(); err != nil {
+		return err
+	}
+	return s.rdb.Del(ctx, antiDistillPointsKeyPrefix+strconv.FormatInt(userID, 10)).Err()
+}
+
+func (s *antiDistillStore) GetSuspension(ctx context.Context, userID int64) (time.Time, bool, error) {
+	if err := s.ready(); err != nil {
+		return time.Time{}, false, err
+	}
+	val, err := s.rdb.Get(ctx, antiDistillSuspendKeyPrefix+strconv.FormatInt(userID, 10)).Result()
+	if errors.Is(err, redis.Nil) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	unix, err := strconv.ParseInt(val, 10, 64)
+	if err != nil {
+		return time.Time{}, false, nil
+	}
+	return time.Unix(unix, 0), true, nil
+}
+
+// Suspend 设置暂停截止时间并记入暂停历史，返回历史窗口内的暂停次数（含本次）。
+func (s *antiDistillStore) Suspend(ctx context.Context, userID int64, until time.Time, historyWindow time.Duration) (int, error) {
+	if err := s.ready(); err != nil {
+		return 0, err
+	}
+	now := time.Now()
+	ttl := time.Until(until)
+	if ttl <= 0 {
+		return 0, nil
+	}
+	uid := strconv.FormatInt(userID, 10)
+	histKey := antiDistillSuspendHistoryPrefix + uid
+	pipe := s.rdb.TxPipeline()
+	pipe.Set(ctx, antiDistillSuspendKeyPrefix+uid, strconv.FormatInt(until.Unix(), 10), ttl)
+	pipe.ZAdd(ctx, antiDistillSuspendedIndexKey, redis.Z{Score: float64(until.Unix()), Member: uid})
+	pipe.ZRemRangeByScore(ctx, histKey, "-inf", strconv.FormatInt(now.Add(-historyWindow).Unix(), 10))
+	pipe.ZAdd(ctx, histKey, redis.Z{Score: float64(now.Unix()), Member: strconv.FormatInt(now.UnixNano(), 10)})
+	pipe.Expire(ctx, histKey, historyWindow+time.Hour)
+	count := pipe.ZCard(ctx, histKey)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return 0, err
+	}
+	return int(count.Val()), nil
+}
+
+func (s *antiDistillStore) Unsuspend(ctx context.Context, userID int64) error {
+	if err := s.ready(); err != nil {
+		return err
+	}
+	uid := strconv.FormatInt(userID, 10)
+	pipe := s.rdb.TxPipeline()
+	pipe.Del(ctx, antiDistillSuspendKeyPrefix+uid)
+	pipe.Del(ctx, antiDistillSuspendHistoryPrefix+uid)
+	pipe.ZRem(ctx, antiDistillSuspendedIndexKey, uid)
+	_, err := pipe.Exec(ctx)
+	return err
+}
+
+func (s *antiDistillStore) SuspensionCount(ctx context.Context, userID int64, window time.Duration) (int, error) {
+	if err := s.ready(); err != nil {
+		return 0, err
+	}
+	key := antiDistillSuspendHistoryPrefix + strconv.FormatInt(userID, 10)
+	n, err := s.rdb.ZCount(ctx, key, strconv.FormatInt(time.Now().Add(-window).Unix(), 10), "+inf").Result()
+	return int(n), err
+}
+
+func (s *antiDistillStore) ListSuspended(ctx context.Context, now time.Time) ([]service.AntiDistillSuspension, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	if err := s.rdb.ZRemRangeByScore(ctx, antiDistillSuspendedIndexKey, "-inf", strconv.FormatInt(now.Unix(), 10)).Err(); err != nil {
+		return nil, err
+	}
+	vals, err := s.rdb.ZRangeWithScores(ctx, antiDistillSuspendedIndexKey, 0, 499).Result()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]service.AntiDistillSuspension, 0, len(vals))
+	for _, v := range vals {
+		member, _ := v.Member.(string)
+		uid, err := strconv.ParseInt(member, 10, 64)
+		if err != nil {
+			continue
+		}
+		// 管理员手动解除后索引可能残留，以实际暂停键为准
+		if until, ok, err := s.GetSuspension(ctx, uid); err != nil || !ok || !until.After(now) {
+			continue
+		}
+		out = append(out, service.AntiDistillSuspension{UserID: uid, Until: time.Unix(int64(v.Score), 0)})
+	}
+	return out, nil
+}
+
+// TryCooldown 在冷却期内只允许一次（SET NX）。
+func (s *antiDistillStore) TryCooldown(ctx context.Context, key string, ttl time.Duration) (bool, error) {
+	if err := s.ready(); err != nil {
+		return false, err
+	}
+	return s.rdb.SetNX(ctx, antiDistillCooldownPrefix+key, "1", ttl).Result()
+}
+
+func (s *antiDistillStore) AddFingerprint(ctx context.Context, fingerprint string, ttl time.Duration) error {
+	if err := s.ready(); err != nil {
+		return err
+	}
+	fingerprint = strings.TrimSpace(fingerprint)
+	if fingerprint == "" {
+		return nil
+	}
+	return s.rdb.Set(ctx, antiDistillFingerprintPrefix+fingerprint, "1", ttl).Err()
+}
+
+func (s *antiDistillStore) HasFingerprint(ctx context.Context, fingerprint string) (bool, error) {
+	if err := s.ready(); err != nil {
+		return false, err
+	}
+	fingerprint = strings.TrimSpace(fingerprint)
+	if fingerprint == "" {
+		return false, nil
+	}
+	n, err := s.rdb.Exists(ctx, antiDistillFingerprintPrefix+fingerprint).Result()
+	return n > 0, err
+}
+
+func (s *antiDistillStore) DeleteFingerprint(ctx context.Context, fingerprint string) (bool, error) {
+	if err := s.ready(); err != nil {
+		return false, err
+	}
+	n, err := s.rdb.Del(ctx, antiDistillFingerprintPrefix+strings.TrimSpace(fingerprint)).Result()
+	return n > 0, err
+}

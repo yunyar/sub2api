@@ -547,6 +547,7 @@ type ContentModerationService struct {
 	runtimeRefreshRetryAt    atomic.Int64
 	keyHealthMu              sync.Mutex
 	keyHealth                map[string]*contentModerationKeyHealth
+	antiDistill              atomic.Pointer[AntiDistillService]
 }
 
 type contentModerationRuntimeSnapshot struct {

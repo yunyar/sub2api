@@ -205,6 +205,15 @@ func registerContentModerationRoutes(admin *gin.RouterGroup, h *handler.Handlers
 		risk.DELETE("/hashes", h.Admin.ContentModeration.DeleteFlaggedHash)
 		risk.DELETE("/hashes/all", h.Admin.ContentModeration.ClearFlaggedHashes)
 	}
+	if h.Admin.AntiDistill != nil {
+		distill := admin.Group("/anti-distill")
+		{
+			distill.GET("/status", h.Admin.AntiDistill.GetStatus)
+			distill.PUT("/config", h.Admin.AntiDistill.UpdateConfig)
+			distill.POST("/users/:user_id/release", h.Admin.AntiDistill.ReleaseUser)
+			distill.DELETE("/fingerprints", h.Admin.AntiDistill.DeleteFingerprint)
+		}
+	}
 }
 
 func registerAdminAPIKeyRoutes(admin *gin.RouterGroup, h *handler.Handlers) {

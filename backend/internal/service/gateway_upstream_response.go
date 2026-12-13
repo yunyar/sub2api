@@ -380,6 +380,8 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 
 	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
 	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
+	// 防蒸馏回执：Anthropic 判定为逆向/复制模型输出时记为确认违规，并把提示词指纹加入重放拦截库。
+	NotifyAntiDistillUpstreamRefusal(c, resp.StatusCode, upstreamMsg)
 
 	// Print a compact upstream request fingerprint when we hit the Claude Code OAuth
 	// credential scope error. This avoids requiring env-var tweaks in a fixed deploy.

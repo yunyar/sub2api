@@ -509,6 +509,8 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 	if ev.Message != "" {
 		ev.Message = sanitizeUpstreamErrorMessage(ev.Message)
 	}
+	// 防蒸馏回执：所有上游错误出口都经过这里，统一识别 Anthropic 的逆向/推理提取拦截（同一请求只记一次）。
+	NotifyAntiDistillUpstreamRefusal(c, ev.UpstreamStatusCode, ev.Message)
 	if ev.ReportedHeaders == nil && c.Request != nil {
 		ev.ReportedHeaders = headerOverrideReportedHeaders(c.Request.Context(), ev.AccountID)
 	}
