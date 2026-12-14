@@ -89,6 +89,32 @@ func TestUpdateServiceDockerCheckRejectsUnpublishedBranchHead(t *testing.T) {
 	require.Contains(t, info.Warning, "not published")
 }
 
+func TestUpdateServiceDockerUpdateReportsImageStillBuilding(t *testing.T) {
+	t.Setenv("UPDATE_MODE", "docker")
+	commit := &BranchCommit{SHA: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+	svc := NewUpdateServiceWithCommit(&updateServiceCacheStub{}, &branchUpdateClientStub{commit: commit}, "0.1.0", "release", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	pulled := false
+	original := dockerCommandRunner
+	dockerCommandRunner = func(context.Context, ...string) error { pulled = true; return nil }
+	t.Cleanup(func() { dockerCommandRunner = original })
+
+	err := svc.PerformUpdate(context.Background())
+
+	require.Error(t, err)
+	require.False(t, errors.Is(err, ErrNoUpdateAvailable))
+	require.Contains(t, err.Error(), "bbbbbbbbbbbb")
+	require.Contains(t, err.Error(), "still being built")
+	require.False(t, pulled)
+}
+
+func TestUpdateServiceDockerUpdateAlreadyOnLatestCommit(t *testing.T) {
+	t.Setenv("UPDATE_MODE", "docker")
+	commit := &BranchCommit{SHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+	svc := NewUpdateServiceWithCommit(&updateServiceCacheStub{}, &branchUpdateClientStub{commit: commit}, "0.1.0", "release", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+
+	require.ErrorIs(t, svc.PerformUpdate(context.Background()), ErrNoUpdateAvailable)
+}
+
 func TestUpdateServiceDockerCheckFallsBackToCandidateWhenPublicationCheckFails(t *testing.T) {
 	t.Setenv("UPDATE_MODE", "docker")
 	commit := &BranchCommit{SHA: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", HTMLURL: "https://github.com/yunyar/sub2api/commit/bbbbbbbb"}

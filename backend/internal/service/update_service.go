@@ -131,6 +131,13 @@ type BranchCommit struct {
 	} `json:"commit"`
 }
 
+// customImageNotReadyError 表示分支最新提交的自定义镜像尚未发布（CI 仍在构建）。
+func customImageNotReadyError(commit string) error {
+	return infraerrors.Conflict("CUSTOM_IMAGE_NOT_READY", fmt.Sprintf(
+		"新版本镜像仍在构建中（%s），请几分钟后再点更新 / The image for the latest commit is still being built; try again in a few minutes",
+		commit[:minInt(12, len(commit))]))
+}
+
 var ErrDockerRollbackNotSupported = infraerrors.BadRequest("DOCKER_ROLLBACK_NOT_SUPPORTED", "Docker updates can only use a published custom image")
 
 // ReleaseInfo contains GitHub release details
@@ -351,6 +358,10 @@ func (s *UpdateService) performDockerUpdate(ctx context.Context) error {
 	info, err := s.checkDockerUpdate(ctx, true)
 	if err != nil {
 		return err
+	}
+	if !info.HasUpdate && isFullCommitSHA(info.LatestCommit) && !strings.EqualFold(info.LatestCommit, s.currentCommit) {
+		// 分支已有新提交但镜像还在构建：不能报“已是最新”，否则管理员点了更新没有任何反馈。
+		return customImageNotReadyError(info.LatestCommit)
 	}
 	if !info.HasUpdate {
 		return ErrNoUpdateAvailable
