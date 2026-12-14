@@ -57,6 +57,11 @@ describe('antiDistillLog', () => {
     expect(view.reason).toContain('admin.antiDistill.riskFeatures.template_reuse')
   })
 
+  it('appends jev review to risk reasons', () => {
+    const view = describeAntiDistillLog(row({ action: 'distill_risk_observe', matched_keyword: 'request_risk', error: 'score=80 features=template_reuse tpl_distinct=30 dup=1 jev=0.91 jev_adj=+16' }), t)
+    expect(view.reason).toContain('admin.antiDistill.reasons.jev{"prob":"0.91","adj":"+16"}')
+  })
+
   it('parses match text, upstream message and fingerprint', () => {
     const parsed = parseAntiDistillDetail(`upstream_status=400 message=blocked as it seems to violate terms fingerprint=${fp}`)
     expect(parsed.fields.upstream_status).toBe('400')

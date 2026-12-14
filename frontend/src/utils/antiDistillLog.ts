@@ -115,7 +115,9 @@ export function describeAntiDistillLog(row: ContentModerationLog, t: Translate):
         ...base,
         tone: observe ? 'observe' : 'block',
         label: t(observe ? 'admin.antiDistill.actions.riskObserve' : 'admin.antiDistill.actions.riskBlock'),
-        reason: t('admin.antiDistill.reasons.risk', { score: f.score || '-', features: features || '-' }),
+        reason:
+          t('admin.antiDistill.reasons.risk', { score: f.score || '-', features: features || '-' }) +
+          (f.jev ? t('admin.antiDistill.reasons.jev', { prob: f.jev, adj: f.jev_adj || '0' }) : ''),
       }
     }
     case 'distill_fp_block':

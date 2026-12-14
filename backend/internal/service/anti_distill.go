@@ -74,6 +74,15 @@ type AntiDistillConfig struct {
 	RiskWeights       AntiDistillRiskWeights `json:"risk_weights"`
 	PointsRisk        int                    `json:"points_risk"`
 
+	// TypeSafe Jev 复核（默认关闭）：本地分数在 [JevMinScore, JevMaxScore] 的请求异步复核，
+	// 概率映射为 ±JevAdjust 分；受全局日限额与单模板日限额约束。
+	JevEnabled          bool `json:"jev_enabled"`
+	JevMinScore         int  `json:"jev_min_score"`
+	JevMaxScore         int  `json:"jev_max_score"`
+	JevAdjust           int  `json:"jev_adjust"`
+	JevDailyLimit       int  `json:"jev_daily_limit"`
+	JevPerTemplateLimit int  `json:"jev_per_template_limit"`
+
 	// 积分：每类命中加多少分，以及累计窗口（小时）。
 	PointsParam           int `json:"points_param"`
 	PointsPrompt          int `json:"points_prompt"`
@@ -137,6 +146,11 @@ func DefaultAntiDistillConfig() *AntiDistillConfig {
 		RiskDuplicateMin:       3,
 		RiskWeights:            DefaultAntiDistillRiskWeights(),
 		PointsRisk:             2,
+		JevMinScore:            45,
+		JevMaxScore:            85,
+		JevAdjust:              20,
+		JevDailyLimit:          2000,
+		JevPerTemplateLimit:    3,
 		PointsParam:            1,
 		PointsPrompt:           2,
 		PointsFingerprint:      2,
@@ -198,6 +212,11 @@ func (cfg *AntiDistillConfig) normalize() {
 	clampAntiDistillInt(&cfg.RiskDuplicateMin, 2, 10000)
 	clampAntiDistillInt(&cfg.PointsRisk, 0, 100)
 	cfg.RiskWeights.clamp()
+	clampAntiDistillInt(&cfg.JevMinScore, 0, 100)
+	clampAntiDistillInt(&cfg.JevMaxScore, cfg.JevMinScore, 100)
+	clampAntiDistillInt(&cfg.JevAdjust, 0, 50)
+	clampAntiDistillInt(&cfg.JevDailyLimit, 1, 1000000)
+	clampAntiDistillInt(&cfg.JevPerTemplateLimit, 1, 1000)
 	cfg.ExemptUserIDs = normalizeInt64IDs(cfg.ExemptUserIDs)
 	if cfg.FingerprintTTLDays <= 0 {
 		cfg.FingerprintTTLDays = def.FingerprintTTLDays
@@ -408,9 +427,13 @@ type AntiDistillService struct {
 	billingCache         *BillingCacheService
 	emailService         *EmailService
 
-	runtime   atomic.Pointer[antiDistillRuntime]
-	refreshMu sync.Mutex
-	now       func() time.Time
+	runtime     atomic.Pointer[antiDistillRuntime]
+	refreshMu   sync.Mutex
+	now         func() time.Time
+	accountRepo AccountRepository
+	// jevEvaluate 调用 TypeSafe Jev 返回 0-1 概率，测试中替换。
+	jevEvaluate func(ctx context.Context, state string) (float64, error)
+
 	// goAsync 执行副作用（落日志、积分、邮件、暂停、扣款），测试中替换为同步执行。
 	goAsync func(func(context.Context))
 
@@ -427,6 +450,7 @@ func NewAntiDistillService(
 	authCacheInvalidator APIKeyAuthCacheInvalidator,
 	billingCache *BillingCacheService,
 	emailService *EmailService,
+	accountRepo AccountRepository,
 	contentModeration *ContentModerationService,
 ) *AntiDistillService {
 	svc := &AntiDistillService{
@@ -438,8 +462,10 @@ func NewAntiDistillService(
 		authCacheInvalidator: authCacheInvalidator,
 		billingCache:         billingCache,
 		emailService:         emailService,
+		accountRepo:          accountRepo,
 		now:                  time.Now,
 	}
+	svc.jevEvaluate = svc.defaultJevEvaluate
 	svc.goAsync = func(fn func(context.Context)) {
 		go func() {
 			defer func() {
@@ -631,7 +657,7 @@ func (s *AntiDistillService) Check(ctx context.Context, c *gin.Context, input An
 		features := extractAntiDistillRiskFeatures(input.Protocol, input.Body, system, lastUser, input.UserAgent)
 		in := stripAntiDistillBody(input)
 		s.goAsync(func(ctx context.Context) {
-			s.finishRisk(ctx, cfg, in, features, lastUser)
+			s.finishRisk(ctx, cfg, in, features, system, lastUser, true)
 		})
 	}
 	return nil
@@ -1054,6 +1080,10 @@ type AntiDistillStatus struct {
 	Blocked    int64                   `json:"blocked"`
 	Suspended  []AntiDistillSuspension `json:"suspended"`
 	StoreReady bool                    `json:"store_ready"`
+	// JevAccounts 是可调度的 TypeSafe 账号数，为 0 时 Jev 复核不会生效。
+	JevAccounts int `json:"jev_accounts"`
+	// JevUsed24h 是最近 24 小时已调用 Jev 的次数。
+	JevUsed24h int `json:"jev_used_24h"`
 }
 
 func (s *AntiDistillService) Status(ctx context.Context) (*AntiDistillStatus, error) {
@@ -1062,8 +1092,20 @@ func (s *AntiDistillService) Status(ctx context.Context) (*AntiDistillStatus, er
 		return nil, err
 	}
 	out := &AntiDistillStatus{Config: cfg, Checked: s.checked.Load(), Blocked: s.blocked.Load(), StoreReady: s.store != nil, Suspended: []AntiDistillSuspension{}}
+	if s.accountRepo != nil {
+		if accounts, err := s.accountRepo.ListSchedulableByPlatform(ctx, PlatformTypeSafe); err == nil {
+			for i := range accounts {
+				if strings.TrimSpace(accounts[i].GetCredential("api_key")) != "" {
+					out.JevAccounts++
+				}
+			}
+		}
+	}
 	if s.store == nil {
 		return out, nil
+	}
+	if n, err := s.store.HistoryCount(ctx, antiDistillHistoryJev, 0, s.now(), 24*time.Hour); err == nil {
+		out.JevUsed24h = n
 	}
 	list, err := s.store.ListSuspended(ctx, s.now())
 	if err != nil {

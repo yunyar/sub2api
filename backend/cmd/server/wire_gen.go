@@ -290,7 +290,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	contentModerationService := service.NewContentModerationService(settingRepository, contentModerationRepository, contentModerationHashCache, groupRepository, userRepository, proxyRepository, apiKeyAuthCacheInvalidator, emailService)
 	contentModerationHandler := admin.NewContentModerationHandler(contentModerationService)
 	antiDistillStore := repository.NewAntiDistillStore(redisClient)
-	antiDistillService := service.NewAntiDistillService(settingRepository, antiDistillStore, contentModerationRepository, userRepository, redeemCodeRepository, apiKeyAuthCacheInvalidator, billingCacheService, emailService, contentModerationService)
+	antiDistillService := service.NewAntiDistillService(settingRepository, antiDistillStore, contentModerationRepository, userRepository, redeemCodeRepository, apiKeyAuthCacheInvalidator, billingCacheService, emailService, accountRepository, contentModerationService)
 	antiDistillHandler := admin.NewAntiDistillHandler(antiDistillService)
 	requestContentService := service.NewRequestContentService(settingRepository, contentModerationService)
 	requestContentHandler := admin.NewRequestContentHandler(requestContentService)

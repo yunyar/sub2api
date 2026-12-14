@@ -120,7 +120,7 @@ func newAntiDistillGate(t *testing.T) (*service.ContentModerationService, servic
 	t.Helper()
 	store := &antiDistillGateStore{suspended: map[int64]time.Time{}}
 	cm := service.NewContentModerationService(nil, nil, nil, nil, nil, nil, nil, nil)
-	service.NewAntiDistillService(&antiDistillGateSettingRepo{values: map[string]string{}}, store, nil, nil, nil, nil, nil, nil, cm)
+	service.NewAntiDistillService(&antiDistillGateSettingRepo{values: map[string]string{}}, store, nil, nil, nil, nil, nil, nil, nil, cm)
 	require.NotNil(t, cm.AntiDistill())
 	return cm, store
 }

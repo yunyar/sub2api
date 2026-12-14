@@ -33,6 +33,12 @@ export interface AntiDistillConfig {
   risk_duplicate_min: number
   risk_weights: AntiDistillRiskWeights
   points_risk: number
+  jev_enabled: boolean
+  jev_min_score: number
+  jev_max_score: number
+  jev_adjust: number
+  jev_daily_limit: number
+  jev_per_template_limit: number
   points_param: number
   points_prompt: number
   points_fingerprint: number
@@ -77,6 +83,8 @@ export interface AntiDistillStatus {
   blocked: number
   suspended: AntiDistillSuspension[]
   store_ready: boolean
+  jev_accounts?: number
+  jev_used_24h?: number
 }
 
 const basePath = '/admin/anti-distill'

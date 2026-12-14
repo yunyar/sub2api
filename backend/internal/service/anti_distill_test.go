@@ -256,7 +256,7 @@ func newAntiDistillFixture(t *testing.T, cfg *AntiDistillConfig, user *User) *an
 	users := &antiDistillTestUserRepo{contentModerationTestUserRepo: contentModerationTestUserRepo{user: user}, balance: 100}
 	redeem := &antiDistillTestRedeemRepo{}
 	auth := &contentModerationTestAuthCacheInvalidator{}
-	svc := NewAntiDistillService(settings, store, logs, users, redeem, auth, nil, nil, nil)
+	svc := NewAntiDistillService(settings, store, logs, users, redeem, auth, nil, nil, nil, nil)
 	svc.now = nowFn
 	svc.goAsync = func(fn func(context.Context)) { fn(context.Background()) }
 	if cfg != nil {

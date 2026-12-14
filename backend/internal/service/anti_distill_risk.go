@@ -151,10 +151,11 @@ func scoreAntiDistillRisk(f antiDistillRiskFeatures, templateReuse, duplicate bo
 // assessRisk 计算单条请求的风险分；block=true 表示达到拦截阈值（仅 enforce 模式）。
 func (s *AntiDistillService) assessRisk(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, system, lastUser string) *AntiDistillDecision {
 	f := extractAntiDistillRiskFeatures(input.Protocol, input.Body, system, lastUser, input.UserAgent)
-	return s.finishRisk(ctx, cfg, input, f, lastUser)
+	return s.finishRisk(ctx, cfg, input, f, system, lastUser, false)
 }
 
-func (s *AntiDistillService) finishRisk(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, f antiDistillRiskFeatures, lastUser string) *AntiDistillDecision {
+// finishRisk 计数、打分并记录；async=true 时（只观察模式）才会调用 Jev 复核，避免拖慢请求。
+func (s *AntiDistillService) finishRisk(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, f antiDistillRiskFeatures, system, lastUser string, async bool) *AntiDistillDecision {
 	var distinct, dup int64
 	if s.store != nil && (f.TemplateHash != "" || f.ContentHash != "") {
 		scope := strconv.FormatInt(input.APIKeyID, 10)
@@ -167,10 +168,14 @@ func (s *AntiDistillService) finishRisk(ctx context.Context, cfg *AntiDistillCon
 	templateReuse := f.TemplateHash != "" && distinct >= int64(cfg.RiskTemplateMin)
 	duplicate := f.ContentHash != "" && dup >= int64(cfg.RiskDuplicateMin)
 	score, hits := scoreAntiDistillRisk(f, templateReuse, duplicate, cfg.RiskWeights)
+	jevNote := ""
+	if async {
+		score, jevNote = s.jevReview(ctx, cfg, input, f, system, lastUser, score)
+	}
 	if score < cfg.RiskObserveScore {
 		return nil
 	}
-	detail := fmt.Sprintf("score=%d features=%s tpl_distinct=%d dup=%d", score, strings.Join(hits, ","), distinct, dup)
+	detail := fmt.Sprintf("score=%d features=%s tpl_distinct=%d dup=%d", score, strings.Join(hits, ","), distinct, dup) + jevNote
 	excerpt := trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes)
 	input.Body = nil
 	input.riskScore = score

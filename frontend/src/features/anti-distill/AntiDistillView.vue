@@ -122,6 +122,27 @@
               </div>
             </div>
           </div>
+          <div class="space-y-3 rounded-lg border border-gray-100 p-4 dark:border-dark-700" data-test="anti-distill-jev">
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <p class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.antiDistill.sections.jev') }}</p>
+                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.sections.jevHint') }}</p>
+                <p class="mt-1 text-xs" :class="(status?.jev_accounts || 0) > 0 ? 'text-green-600' : 'text-amber-600'" data-test="jev-status">
+                  {{ (status?.jev_accounts || 0) > 0
+                    ? t('admin.antiDistill.jevStatus.ready', { accounts: status?.jev_accounts || 0, used: status?.jev_used_24h || 0, limit: form.jev_daily_limit })
+                    : t('admin.antiDistill.jevStatus.noAccount') }}
+                </p>
+              </div>
+              <Toggle v-model="form.jev_enabled" />
+            </div>
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+              <div v-for="field in jevFields" :key="field.key">
+                <label class="input-label">{{ t(field.label) }}</label>
+                <input v-model.number="form[field.key]" type="number" :min="field.min" :max="field.max" class="input" />
+                <p v-if="field.hint" class="input-hint">{{ t(field.hint) }}</p>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- 分级处置 -->
@@ -349,6 +370,7 @@ const toggleLabels: Record<BoolKey, string> = {
   reset_points_after_charge: 'admin.antiDistill.fields.resetAfterCharge',
   exempt_admins: 'admin.antiDistill.fields.exemptAdmins',
   risk_enabled: 'admin.antiDistill.sections.risk',
+  jev_enabled: 'admin.antiDistill.sections.jev',
 }
 
 const detectionToggles: BoolKey[] = ['enabled', 'block_invalid_params', 'prompt_rules_enabled', 'fingerprint_enabled']
@@ -360,6 +382,13 @@ const riskFields: FieldDef[] = [
   { key: 'risk_window_minutes', label: 'admin.antiDistill.fields.riskWindow', min: 5, max: 1440 },
   { key: 'risk_template_min', label: 'admin.antiDistill.fields.riskTemplateMin', hint: 'admin.antiDistill.fields.riskTemplateMinHint', min: 2 },
   { key: 'risk_duplicate_min', label: 'admin.antiDistill.fields.riskDuplicateMin', min: 2 },
+]
+const jevFields: FieldDef[] = [
+  { key: 'jev_min_score', label: 'admin.antiDistill.fields.jevMinScore', min: 0, max: 100 },
+  { key: 'jev_max_score', label: 'admin.antiDistill.fields.jevMaxScore', min: 0, max: 100 },
+  { key: 'jev_adjust', label: 'admin.antiDistill.fields.jevAdjust', hint: 'admin.antiDistill.fields.jevAdjustHint', min: 0, max: 50 },
+  { key: 'jev_daily_limit', label: 'admin.antiDistill.fields.jevDailyLimit', min: 1 },
+  { key: 'jev_per_template_limit', label: 'admin.antiDistill.fields.jevPerTemplateLimit', min: 1, max: 1000 },
 ]
 const riskWeightKeys = ['template_reuse', 'duplicate', 'single_turn', 'no_tools', 'exam_style', 'long_output', 'cache_control', 'multi_turn', 'agent_client'] as const
 
