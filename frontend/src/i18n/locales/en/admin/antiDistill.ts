@@ -134,6 +134,7 @@ export default {
     },
     actions: {
       paramBlock: 'Pre-block · invalid parameter',
+      paramObserve: 'Observed · unknown parameter value (allowed)',
       promptBlock: 'Pre-block · distillation prompt',
       promptObserve: 'Observed · distillation prompt',
       fingerprintBlock: 'Pre-block · fingerprint replay',

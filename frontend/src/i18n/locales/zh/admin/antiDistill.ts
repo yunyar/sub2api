@@ -134,6 +134,7 @@ export default {
     },
     actions: {
       paramBlock: '前置拦截 · 非法参数',
+      paramObserve: '观察 · 未知参数取值（已放行）',
       promptBlock: '前置拦截 · 蒸馏话术',
       promptObserve: '观察 · 蒸馏话术',
       fingerprintBlock: '前置拦截 · 指纹重放',

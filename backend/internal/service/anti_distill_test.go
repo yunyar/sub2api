@@ -408,6 +408,14 @@ func TestAntiDistillParamBlockPointsOnlyForExtractionValues(t *testing.T) {
 	}
 	total, _ := f.store.AddPoints(ctx, 374, "", 0, *f.clock, 24*time.Hour)
 	require.Zero(t, total, "非提取类取值不计分")
+	require.Empty(t, f.logs.logs, "官方取值 updates 不留记录")
+
+	d := f.svc.Check(ctx, newAntiDistillGin(), antiDistillTestInput(`{"thinking":{"type":"adaptive","display":"summary"},"messages":[]}`, "unk-1"))
+	require.True(t, d == nil || !d.Blocked, "未知取值放行")
+	logs := f.logs.logs
+	require.Len(t, logs, 1)
+	require.Equal(t, AntiDistillActionParamObserve, logs[0].Action)
+	require.Zero(t, logs[0].ViolationCount)
 
 	f.svc.Check(ctx, newAntiDistillGin(), antiDistillTestInput(`{"thinking":{"type":"adaptive","display":"raw"},"messages":[]}`, "raw-1"))
 	total, _ = f.store.AddPoints(ctx, 374, "", 0, *f.clock, 24*time.Hour)

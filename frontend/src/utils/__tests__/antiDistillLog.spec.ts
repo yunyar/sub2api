@@ -42,6 +42,13 @@ describe('antiDistillLog', () => {
     expect(isAntiDistillLog(null)).toBe(false)
   })
 
+  it('describes unknown display values as allowed observations', () => {
+    const view = describeAntiDistillLog(row({ action: 'distill_param_observe', matched_keyword: 'thinking_display', error: 'thinking.type=adaptive display=summary', violation_count: 0 }), t)
+    expect(view.tone).toBe('observe')
+    expect(view.label).toBe('admin.antiDistill.actions.paramObserve')
+    expect(view.reason).toContain('display=summary')
+  })
+
   it('parses match text, upstream message and fingerprint', () => {
     const parsed = parseAntiDistillDetail(`upstream_status=400 message=blocked as it seems to violate terms fingerprint=${fp}`)
     expect(parsed.fields.upstream_status).toBe('400')

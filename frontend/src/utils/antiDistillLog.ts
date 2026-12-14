@@ -87,9 +87,11 @@ export function describeAntiDistillLog(row: ContentModerationLog, t: Translate):
   }
 
   switch (row.action) {
-    case 'distill_param_block': {
+    case 'distill_param_block':
+    case 'distill_param_observe': {
+      const observe = row.action === 'distill_param_observe'
       const param = row.error || ''
-      return { ...base, tone: 'block', label: t('admin.antiDistill.actions.paramBlock'), reason: t('admin.antiDistill.reasons.param', { rule: ruleLabel, detail: param }) }
+      return { ...base, tone: observe ? 'observe' : 'block', label: t(observe ? 'admin.antiDistill.actions.paramObserve' : 'admin.antiDistill.actions.paramBlock'), reason: t('admin.antiDistill.reasons.param', { rule: ruleLabel, detail: param }) }
     }
     case 'distill_prompt_block':
     case 'distill_prompt_observe': {

@@ -15,18 +15,20 @@ func TestDetectAntiDistillParams(t *testing.T) {
 		rule     string
 		points   bool
 		message  string
+		observe  bool
 	}{
-		{"allowed summarized", ContentModerationProtocolAnthropicMessages, `{"thinking":{"type":"adaptive","display":"summarized"},"messages":[]}`, "", false, ""},
-		{"allowed omitted", ContentModerationProtocolAnthropicMessages, `{"thinking":{"type":"enabled","budget_tokens":2048,"display":"omitted"}}`, "", false, ""},
-		{"no display", ContentModerationProtocolAnthropicMessages, `{"thinking":{"type":"adaptive"}}`, "", false, ""},
-		{"raw display is extraction", ContentModerationProtocolAnthropicMessages, `{"thinking":{"type":"adaptive","display":"raw"}}`, AntiDistillRuleThinkingDisplay, true, "thinking.adaptive.display: Input should be 'summarized' or 'omitted'"},
-		{"full display is extraction", ContentModerationProtocolAnthropicMessages, `{"thinking":{"type":"enabled","display":"FULL"}}`, AntiDistillRuleThinkingDisplay, true, "thinking.enabled.display: Input should be 'summarized' or 'omitted'"},
-		{"unknown display passes to upstream", ContentModerationProtocolAnthropicMessages, `{"thinking":{"type":"adaptive","display":"summary"}}`, "", false, ""},
-		{"claude code updates display passes", ContentModerationProtocolAnthropicMessages, `{"thinking":{"type":"adaptive","display":"updates"}}`, "", false, ""},
-		{"display on disabled", ContentModerationProtocolAnthropicMessages, `{"thinking":{"type":"disabled","display":"summarized"}}`, AntiDistillRuleThinkingDisplay, false, "thinking.disabled.display: Extra inputs are not permitted"},
-		{"reasoning content replay", ContentModerationProtocolAnthropicMessages, `{"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"x","reasoning_content":"secret"},{"role":"user","content":"go"}]}`, AntiDistillRuleReasoningReplay, false, "messages.1.reasoning_content: Extra inputs are not permitted"},
-		{"openai chat ignored", ContentModerationProtocolOpenAIChat, `{"thinking":{"type":"adaptive","display":"raw"},"messages":[{"role":"assistant","reasoning_content":"x"}]}`, "", false, ""},
-		{"invalid json ignored", ContentModerationProtocolAnthropicMessages, `{"thinking":`, "", false, ""},
+		{"allowed summarized", ContentModerationProtocolAnthropicMessages, `{"thinking":{"type":"adaptive","display":"summarized"},"messages":[]}`, "", false, "", false},
+		{"allowed omitted", ContentModerationProtocolAnthropicMessages, `{"thinking":{"type":"enabled","budget_tokens":2048,"display":"omitted"}}`, "", false, "", false},
+		{"no display", ContentModerationProtocolAnthropicMessages, `{"thinking":{"type":"adaptive"}}`, "", false, "", false},
+		{"raw display is extraction", ContentModerationProtocolAnthropicMessages, `{"thinking":{"type":"adaptive","display":"raw"}}`, AntiDistillRuleThinkingDisplay, true, "thinking.adaptive.display: Input should be 'summarized' or 'omitted'", false},
+		{"full display is extraction", ContentModerationProtocolAnthropicMessages, `{"thinking":{"type":"enabled","display":"FULL"}}`, AntiDistillRuleThinkingDisplay, true, "thinking.enabled.display: Input should be 'summarized' or 'omitted'", false},
+		{"unknown display is observed not blocked", ContentModerationProtocolAnthropicMessages, `{"thinking":{"type":"adaptive","display":"summary"}}`, AntiDistillRuleThinkingDisplay, false, "", true},
+		{"replay beats unknown display observe", ContentModerationProtocolAnthropicMessages, `{"thinking":{"type":"adaptive","display":"summary"},"messages":[{"role":"assistant","content":"x","reasoning_content":"s"}]}`, AntiDistillRuleReasoningReplay, false, "messages.0.reasoning_content: Extra inputs are not permitted", false},
+		{"claude code updates display passes", ContentModerationProtocolAnthropicMessages, `{"thinking":{"type":"adaptive","display":"updates"}}`, "", false, "", false},
+		{"display on disabled", ContentModerationProtocolAnthropicMessages, `{"thinking":{"type":"disabled","display":"summarized"}}`, AntiDistillRuleThinkingDisplay, false, "thinking.disabled.display: Extra inputs are not permitted", false},
+		{"reasoning content replay", ContentModerationProtocolAnthropicMessages, `{"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"x","reasoning_content":"secret"},{"role":"user","content":"go"}]}`, AntiDistillRuleReasoningReplay, false, "messages.1.reasoning_content: Extra inputs are not permitted", false},
+		{"openai chat ignored", ContentModerationProtocolOpenAIChat, `{"thinking":{"type":"adaptive","display":"raw"},"messages":[{"role":"assistant","reasoning_content":"x"}]}`, "", false, "", false},
+		{"invalid json ignored", ContentModerationProtocolAnthropicMessages, `{"thinking":`, "", false, "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -39,6 +41,7 @@ func TestDetectAntiDistillParams(t *testing.T) {
 			require.Equal(t, tc.rule, got.Rule)
 			require.Equal(t, tc.points, got.Points)
 			require.Equal(t, tc.message, got.ClientMessage)
+			require.Equal(t, tc.observe, got.Observe)
 		})
 	}
 }

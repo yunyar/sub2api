@@ -28,6 +28,7 @@ const (
 	AntiDistillActionParamBlock       = "distill_param_block"
 	AntiDistillActionPromptBlock      = "distill_prompt_block"
 	AntiDistillActionPromptObserve    = "distill_prompt_observe"
+	AntiDistillActionParamObserve     = "distill_param_observe"
 	AntiDistillActionFingerprintBlock = "distill_fp_block"
 	AntiDistillActionUpstreamRefusal  = "distill_upstream_refusal"
 	AntiDistillActionPenalty          = "distill_penalty"
@@ -548,7 +549,9 @@ func (s *AntiDistillService) Check(ctx context.Context, c *gin.Context, input An
 
 	// ② 参数规则：上游必然拒绝，本地拦截只是不占用账号，observe 模式下也执行
 	if cfg.BlockInvalidParams {
-		if finding := DetectAntiDistillParams(input.Protocol, input.Body); finding != nil {
+		if finding := DetectAntiDistillParams(input.Protocol, input.Body); finding != nil && finding.Observe {
+			s.recordAsync(cfg, input, AntiDistillActionParamObserve, finding.Rule, 0, finding.Detail, trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes))
+		} else if finding != nil {
 			points := 0
 			if finding.Points {
 				points = cfg.PointsParam

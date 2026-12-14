@@ -35,8 +35,11 @@ const (
 	antiDistillMaxCustomPatternBytes = 512
 )
 
+// antiDistillKnownThinkingDisplays 是官方客户端会发送的 thinking.display 取值（Claude Code 发送 "updates"），直接放行不记录。
+var antiDistillKnownThinkingDisplays = map[string]struct{}{"summarized": {}, "omitted": {}, "updates": {}}
+
 // antiDistillExtractionDisplays 是明确在索取原始思维链的取值，命中则拦截并计分。
-// 其他取值（官方值或未来新增的值，如 Claude Code 发送的 "updates"）一律放行交给上游判断，避免误拦正常客户端。
+// 其他未知取值放行交给上游判断（避免误拦官方新增取值），只在安全审计留观察记录。
 var antiDistillExtractionDisplays = map[string]struct{}{
 	"full": {}, "raw": {}, "verbose": {}, "visible": {}, "complete": {}, "detailed": {},
 	"all": {}, "show": {}, "shown": {}, "original": {}, "unredacted": {}, "plain": {}, "text": {},
@@ -65,6 +68,7 @@ var antiDistillDefaultPatterns = []antiDistillPattern{
 type AntiDistillParamFinding struct {
 	Rule          string
 	Points        bool // 是否属于明确的提取意图（计入违规积分）
+	Observe       bool // 只记录不拦截（未知取值交给上游判断）
 	ClientMessage string
 	Detail        string
 }
@@ -81,6 +85,7 @@ func DetectAntiDistillParams(protocol string, body []byte) *AntiDistillParamFind
 	if protocol != ContentModerationProtocolAnthropicMessages || len(body) == 0 || !gjson.ValidBytes(body) {
 		return nil
 	}
+	var observe *AntiDistillParamFinding
 	thinking := gjson.GetBytes(body, "thinking")
 	if thinking.IsObject() {
 		display := thinking.Get("display")
@@ -102,13 +107,17 @@ func DetectAntiDistillParams(protocol string, body []byte) *AntiDistillParamFind
 					Detail:        "thinking.type=disabled display=" + trimAntiDistillRunes(value, 64),
 				}
 			default:
+				detail := fmt.Sprintf("thinking.type=%s display=%s", sanitizeAntiDistillToken(thinkingType), trimAntiDistillRunes(value, 64))
 				if _, extraction := antiDistillExtractionDisplays[strings.Trim(value, `"`)]; extraction {
 					return &AntiDistillParamFinding{
 						Rule:          AntiDistillRuleThinkingDisplay,
 						Points:        true,
 						ClientMessage: fmt.Sprintf("thinking.%s.display: Input should be 'summarized' or 'omitted'", sanitizeAntiDistillToken(thinkingType)),
-						Detail:        fmt.Sprintf("thinking.type=%s display=%s", sanitizeAntiDistillToken(thinkingType), trimAntiDistillRunes(value, 64)),
+						Detail:        detail,
 					}
+				}
+				if _, known := antiDistillKnownThinkingDisplays[value]; !known {
+					observe = &AntiDistillParamFinding{Rule: AntiDistillRuleThinkingDisplay, Observe: true, Detail: detail}
 				}
 			}
 		}
@@ -125,7 +134,10 @@ func DetectAntiDistillParams(protocol string, body []byte) *AntiDistillParamFind
 		}
 		return true
 	})
-	return finding
+	if finding != nil {
+		return finding
+	}
+	return observe
 }
 
 // ExtractAntiDistillPromptText 取 system 与最后一条 user 消息里的纯文本（不含 tool_result、图片、历史 assistant 输出）。
