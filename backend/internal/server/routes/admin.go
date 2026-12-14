@@ -214,6 +214,15 @@ func registerContentModerationRoutes(admin *gin.RouterGroup, h *handler.Handlers
 			distill.DELETE("/fingerprints", h.Admin.AntiDistill.DeleteFingerprint)
 		}
 	}
+	if h.Admin.RequestContent != nil {
+		rc := admin.Group("/request-content")
+		{
+			rc.GET("/status", h.Admin.RequestContent.GetStatus)
+			rc.PUT("/config", h.Admin.RequestContent.UpdateConfig)
+			rc.GET("/search", h.Admin.RequestContent.Search)
+			rc.GET("/detail", h.Admin.RequestContent.Get)
+		}
+	}
 }
 
 func registerAdminAPIKeyRoutes(admin *gin.RouterGroup, h *handler.Handlers) {

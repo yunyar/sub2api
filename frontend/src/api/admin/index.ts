@@ -34,6 +34,7 @@ import adminPaymentAPI from './payment'
 import affiliatesAPI from './affiliates'
 import riskControlAPI from './riskControl'
 import antiDistillAPI from './antiDistill'
+import requestContentAPI from './requestContent'
 import adminComplianceAPI from './compliance'
 import auditAPI from './audit'
 import pluginsAPI from './plugins'
@@ -75,6 +76,7 @@ export const adminAPI = {
   affiliates: affiliatesAPI,
   riskControl: riskControlAPI,
   antiDistill: antiDistillAPI,
+  requestContent: requestContentAPI,
   compliance: adminComplianceAPI,
   audit: auditAPI,
   plugins: pluginsAPI,
@@ -114,6 +116,7 @@ export {
   affiliatesAPI,
   riskControlAPI,
   antiDistillAPI,
+  requestContentAPI,
   adminComplianceAPI,
   auditAPI,
   pluginsAPI,

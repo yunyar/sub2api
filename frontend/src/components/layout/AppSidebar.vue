@@ -891,6 +891,7 @@ const adminNavItems = computed((): NavItem[] => {
         { path: '/admin/risk-control', label: t('nav.contentModeration'), icon: ShieldIcon },
         { path: '/admin/prompt-audit', label: t('nav.promptAudit'), icon: ShieldIcon },
         { path: '/admin/anti-distill', label: t('nav.antiDistill'), icon: ShieldIcon },
+        { path: '/admin/request-content', label: t('nav.requestContent'), icon: ShieldIcon },
       ],
     },
     { path: '/admin/redeem', label: t('nav.redeemCodes'), icon: TicketIcon, hideInSimpleMode: true },

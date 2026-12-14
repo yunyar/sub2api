@@ -548,6 +548,7 @@ type ContentModerationService struct {
 	keyHealthMu              sync.Mutex
 	keyHealth                map[string]*contentModerationKeyHealth
 	antiDistill              atomic.Pointer[AntiDistillService]
+	requestContent           atomic.Pointer[RequestContentService]
 }
 
 type contentModerationRuntimeSnapshot struct {

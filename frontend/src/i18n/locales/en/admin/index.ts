@@ -7,6 +7,7 @@ import settings from './settings'
 import audit from './audit'
 import promptAudit from './promptAudit'
 import antiDistill from './antiDistill'
+import requestContent from './requestContent'
 import plugins from './plugins'
 
 export default {
@@ -19,5 +20,6 @@ export default {
   ...audit,
   ...promptAudit,
   ...antiDistill,
+  ...requestContent,
   ...plugins,
 }

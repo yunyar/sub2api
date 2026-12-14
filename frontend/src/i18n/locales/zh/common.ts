@@ -218,6 +218,7 @@ export default {
     contentModeration: '内容审计',
     promptAudit: '提示词审计',
     antiDistill: '防蒸馏',
+    requestContent: '请求内容',
     auditLogs: '操作日志',
   },
 

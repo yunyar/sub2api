@@ -77,6 +77,7 @@ func runSecurityAudit(c *gin.Context, reqLog *zap.Logger, coordinator *securitya
 			return nil
 		}
 	}
+	captureRequestContent(c, legacy, apiKey, subject, protocol, model, body)
 	// 防蒸馏前置检查（仅 Claude 分组）：在选号之前执行，命中则请求不会打到上游账号。
 	if decision := runAntiDistill(c, reqLog, legacy, apiKey, subject, protocol, model, body); decision != nil {
 		return decision
@@ -248,4 +249,23 @@ func runAntiDistill(c *gin.Context, reqLog *zap.Logger, legacy *service.ContentM
 		},
 		AllowNextStage: false,
 	}
+}
+
+const requestContentCapturedContextKey = "request_content_captured"
+
+// captureRequestContent 把请求内容交给留存服务（异步入队，每个请求只采集一次）。
+func captureRequestContent(c *gin.Context, legacy *service.ContentModerationService, apiKey *service.APIKey, subject middleware2.AuthSubject, protocol, model string, body []byte) {
+	svc := legacy.RequestContent()
+	if svc == nil || len(body) == 0 {
+		return
+	}
+	if _, done := c.Get(requestContentCapturedContextKey); done {
+		return
+	}
+	c.Set(requestContentCapturedContextKey, true)
+	in := buildContentModerationInput(c, apiKey, subject, protocol, model, nil)
+	svc.Capture(c.Request.Context(), service.RequestContentRecord{
+		RequestID: in.RequestID, UserID: in.UserID, UserEmail: in.UserEmail, APIKeyID: in.APIKeyID, APIKeyName: in.APIKeyName,
+		GroupID: in.GroupID, GroupName: in.GroupName, Platform: in.Provider, Endpoint: in.Endpoint, Model: in.Model, Protocol: in.Protocol,
+	}, body)
 }

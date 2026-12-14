@@ -22,6 +22,7 @@ fi
   src/utils/__tests__/antiDistillLog.spec.ts \
   src/features/anti-distill/__tests__/form.spec.ts \
   src/features/anti-distill/__tests__/AntiDistillView.spec.ts \
+  src/features/request-content/__tests__/RequestContentView.spec.ts \
   src/views/admin/__tests__/RiskControlView.spec.ts \
   src/components/account/__tests__/autoPauseProbe.spec.ts \
   src/api/__tests__/admin.autoGroups.spec.ts \
@@ -63,4 +64,4 @@ fi
 (cd backend && "$go_bin" test -tags unit ./internal/payment/provider ./internal/pkg/ip)
 (cd backend && "$go_bin" test -tags unit ./internal/service -run 'EasyPay|PaymentRechargeRisk|PaymentRisk|AuthIPRisk|CanonicalizeReturnURL|PaymentReturnURLDrops|BuildPaymentReturnURL')
 (cd backend && "$go_bin" test -tags unit ./internal/handler ./internal/handler/admin ./internal/repository -run 'PaymentWebhook|PaymentRechargeRisk|ClientIP|EasyPayTransactionIdentity')
-(cd backend && "$go_bin" test ./internal/service ./internal/repository ./internal/handler -run 'AntiDistill|ContentModerationLogWhere|CountFlaggedByUserSince|PromptAuditGatePrecedes')
+(cd backend && "$go_bin" test ./internal/service ./internal/repository ./internal/handler -run 'AntiDistill|RequestContent|ContentModerationLogWhere|CountFlaggedByUserSince|PromptAuditGatePrecedes')

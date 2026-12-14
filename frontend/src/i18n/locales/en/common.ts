@@ -218,6 +218,7 @@ export default {
     contentModeration: 'Content Moderation',
     promptAudit: 'Prompt Audit',
     antiDistill: 'Anti-distillation',
+    requestContent: 'Request content',
     auditLogs: 'Audit Logs',
   },
 
