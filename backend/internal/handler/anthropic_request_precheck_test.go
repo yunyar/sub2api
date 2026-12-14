@@ -1,6 +1,10 @@
 package handler
 
 import (
+	"bytes"
+	"encoding/base64"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -34,6 +38,16 @@ func TestAnthropicRequestPrecheckRejectsKnownMalformedShapes(t *testing.T) {
 		{"openai function tool", `{"model":"claude-sonnet-5-5","tools":[{"type":"function","function":{"name":"x"}}],"messages":[]}`, "", "tools.0: Input tag 'function'"},
 		{"tool schema top-level anyOf", `{"model":"claude-sonnet-5-5","tools":[{"name":"a","input_schema":{"type":"object"}},{"name":"b","input_schema":{"anyOf":[{"type":"object"}]}}],"messages":[]}`, "", "tools.1.custom.input_schema: input_schema does not support oneOf"},
 		{"tool property key", `{"model":"claude-sonnet-5-5","tools":[{"name":"a","input_schema":{"type":"object","properties":{"bad key":{"type":"string"}}}}],"messages":[]}`, "", "tools.0.custom.input_schema.properties: Property keys"},
+		{"empty mid-conversation system", `{"model":"claude-opus-5-5","messages":[{"role":"user","content":"a"},{"role":"system","content":[]},{"role":"assistant","content":"b"}]}`, "", "messages.1: system content must contain at least one block"},
+		{"system after assistant", `{"model":"claude-opus-5-5","messages":[{"role":"user","content":"a"},{"role":"assistant","content":[{"type":"text","text":"b"}]},{"role":"system","content":"x"}]}`, "", "messages.2: role 'system' must follow a 'user' message"},
+		{"system followed by user", `{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"a"},{"role":"system","content":"Reply POSITION_OK."},{"role":"user","content":"Continue."}]}`, "", "messages.1: role 'system' must precede an 'assistant' message"},
+		{"tool_choice string", `{"model":"claude-opus-4-8","tool_choice":"auto","messages":[]}`, "", "tool_choice: Input should be an object"},
+		{"stream with zero max_tokens", `{"model":"claude-opus-5-5","stream":true,"max_tokens":0,"messages":[]}`, "", "stream cannot be true when max_tokens is 0"},
+		{"whitespace text block", `{"model":"claude-opus-5-5","messages":[{"role":"user","content":[{"type":"text","text":"  \n"}]}]}`, "", "text content blocks must contain non-whitespace text"},
+		{"tool_use input string", `{"model":"claude-opus-5-5","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"Bash","input":"ls"}]}]}`, "", "messages.0.content.0.tool_use.input: Input should be an object"},
+		{"unknown tool reference", `{"model":"claude-opus-5-5","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"tool_reference","tool_name":"mcp__happy__team_submit"}]}]}]}`, "", "Tool reference 'mcp__happy__team_submit' not found in available tools"},
+		{"invalid base64 image", `{"model":"claude-opus-5-5","messages":[{"role":"user","content":[{"type":"text","text":"x"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"@@not-base64@@"}}]}]}`, "", "messages.0.content.1.image.source.base64: invalid base64 data"},
+		{"oversized image", `{"model":"claude-opus-5-5","messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + oversizedPNGBase64(t) + `"}}]}]}`, "", "messages.0.content.0.image.source.base64.data: At least one of the image dimensions exceed max allowed size: 8000 pixels"},
 		{"system as first message", `{"model":"claude-opus-5-5","max_tokens":10,"messages":[{"role":"system","content":"You are a trader"},{"role":"user","content":"go"}]}`, "", "messages.0: use the top-level 'system' parameter"},
 	}
 	for _, tc := range cases {
@@ -54,7 +68,15 @@ func TestAnthropicRequestPrecheckAllowsValidRequests(t *testing.T) {
 		// MCP 带正确 beta。
 		`{"model":"claude-opus-5-5","mcp_servers":[{"type":"url","url":"https://x","name":"x"}],"messages":[]}`,
 		// directive-only 形式的 system 消息和 temperature 边界值。
-		`{"model":"claude-opus-5-5","temperature":1,"messages":[{"role":"system","content":[]},{"role":"user","content":"hi"}]}`,
+		`{"model":"claude-opus-5-5","temperature":1,"messages":[{"role":"system","content":[],"output_config":{"effort":"low"}},{"role":"user","content":"hi"}]}`,
+		// 合法的中途 system 消息：跟在 user 之后、后面是 assistant；也可以在服务端工具结果之后。
+		`{"model":"claude-opus-5-5","messages":[{"role":"user","content":"a"},{"role":"system","content":"be brief"},{"role":"assistant","content":"b"},{"role":"user","content":"c"},{"role":"assistant","content":[{"type":"server_tool_use","id":"s","name":"web_search","input":{}},{"type":"web_search_tool_result","tool_use_id":"s","content":[]}]},{"role":"system","content":"x"}]}`,
+		// 工具引用存在于 tools 中；正常尺寸的 base64 图片。
+		`{"model":"claude-opus-5-5","tools":[{"name":"Monitor","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"tool_reference","tool_name":"Monitor"}]},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + smallPNGBase64 + `"}}]}]}`,
+		// 使用 MCP 时工具名来自远端，不检查引用。
+		`{"model":"claude-opus-5-5","mcp_servers":[{"type":"url","url":"https://x","name":"happy"}],"tools":[{"type":"mcp_toolset","mcp_server_name":"happy"}],"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"tool_reference","tool_name":"mcp__happy__team_submit"}]}]}]}`,
+		// stream 且 max_tokens 正常；tool_choice 对象。
+		`{"model":"claude-opus-5-5","stream":true,"max_tokens":1,"tool_choice":{"type":"auto"},"messages":[]}`,
 		// 未知 display 取值交给上游判断（新版客户端可能先于上游文档使用新取值）。
 		`{"model":"claude-opus-5-5","thinking":{"type":"adaptive","display":"updates"},"messages":[]}`,
 		// 非 JSON 交给原有解析逻辑处理。
@@ -107,4 +129,15 @@ func TestRejectMalformedAnthropicRequestScope(t *testing.T) {
 	disabled.cfg.Gateway.DisableAnthropicRequestPrecheck = true
 	c, _ = newCtx()
 	require.False(t, disabled.rejectMalformedAnthropicRequest(c, nil, anthropicKey, "claude-opus-5", "", bad))
+}
+
+// smallPNGBase64 是一张 1x1 的 PNG。
+const smallPNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+// oversizedPNGBase64 生成一张宽 8001 像素的 PNG。
+func oversizedPNGBase64(t *testing.T) string {
+	t.Helper()
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, image.NewGray(image.Rect(0, 0, 8001, 1))))
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
 }

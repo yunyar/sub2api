@@ -1,0 +1,216 @@
+package handler
+
+import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"image"
+	_ "image/gif"  // 注册 GIF 解码器，用于读取图片尺寸
+	_ "image/jpeg" // 注册 JPEG 解码器
+	_ "image/png"  // 注册 PNG 解码器
+	"io"
+	"strings"
+
+	"github.com/tidwall/gjson"
+	_ "golang.org/x/image/webp" // 注册 WebP 解码器
+)
+
+// anthropicPrecheckMaxImagePixels 是 Claude 上游对单张图片宽高的硬上限。
+const anthropicPrecheckMaxImagePixels = 8000
+
+// anthropicPrecheckImageHeaderBytes 是读取图片尺寸时保留的解码后前缀长度，
+// 足以覆盖 PNG/GIF/WebP 头部和绝大多数 JPEG 的 SOF 段。
+const anthropicPrecheckImageHeaderBytes = 256 << 10
+
+// precheckAnthropicTopLevelShape 检查与 messages 无关的顶层取值。
+func precheckAnthropicTopLevelShape(root gjson.Result) (string, bool) {
+	if choice := root.Get("tool_choice"); choice.Exists() && !choice.IsObject() {
+		return "tool_choice: Input should be an object", false
+	}
+	if root.Get("stream").Type == gjson.True {
+		if maxTokens := root.Get("max_tokens"); maxTokens.Exists() && maxTokens.Type == gjson.Number && maxTokens.Int() == 0 {
+			return "stream cannot be true when max_tokens is 0", false
+		}
+	}
+	return "", true
+}
+
+// precheckAnthropicMessages 检查 messages 数组中上游一定会拒绝的结构。
+func precheckAnthropicMessages(root gjson.Result) (string, bool) {
+	messages := root.Get("messages")
+	if !messages.IsArray() {
+		return "", true
+	}
+	list := messages.Array()
+	toolNames, checkToolRefs := precheckToolNameSet(root)
+
+	for i, msg := range list {
+		if !msg.IsObject() {
+			continue
+		}
+		if msg.Get("role").String() == "system" {
+			if text, ok := precheckSystemMessage(list, i); !ok {
+				return text, false
+			}
+		}
+		content := msg.Get("content")
+		if !content.IsArray() {
+			continue
+		}
+		for j, block := range content.Array() {
+			if text, ok := precheckContentBlock(block, fmt.Sprintf("messages.%d.content.%d", i, j), toolNames, checkToolRefs, 0); !ok {
+				return text, false
+			}
+		}
+	}
+	return "", true
+}
+
+// precheckSystemMessage 校验对话中的 system 角色消息。
+// 规则来自上游 400 原文：首条只能是 directive-only 形式（content 为空数组并带 output_config）；
+// 中途的 system 消息必须有内容，必须跟在 user 或以服务端工具结果结尾的 assistant 之后，
+// 并且后面只能是 assistant 或数组结尾。
+func precheckSystemMessage(list []gjson.Result, i int) (string, bool) {
+	msg := list[i]
+	content := msg.Get("content")
+	directiveOnly := content.IsArray() && len(content.Array()) == 0 && msg.Get("output_config").Exists()
+	if directiveOnly {
+		return "", true
+	}
+	empty := (content.Type == gjson.String && strings.TrimSpace(content.String()) == "") ||
+		(content.IsArray() && len(content.Array()) == 0) || !content.Exists()
+	if empty {
+		return fmt.Sprintf("messages.%d: system content must contain at least one block", i), false
+	}
+	if i == 0 {
+		return "messages.0: use the top-level 'system' parameter for the initial system prompt", false
+	}
+	if !precheckSystemPredecessorAllowed(list[i-1]) {
+		return fmt.Sprintf("messages.%d: role 'system' must follow a 'user' message or an 'assistant' message ending in a server tool result", i), false
+	}
+	if i+1 < len(list) && list[i+1].Get("role").String() != "assistant" {
+		return fmt.Sprintf("messages.%d: role 'system' must precede an 'assistant' message or end the array", i), false
+	}
+	return "", true
+}
+
+func precheckSystemPredecessorAllowed(prev gjson.Result) bool {
+	switch prev.Get("role").String() {
+	case "user":
+		return true
+	case "assistant":
+		blocks := prev.Get("content")
+		if !blocks.IsArray() {
+			return false
+		}
+		arr := blocks.Array()
+		if len(arr) == 0 {
+			return false
+		}
+		last := arr[len(arr)-1].Get("type").String()
+		// 服务端工具结果形如 web_search_tool_result；客户端工具的 tool_result 不算。
+		return strings.HasSuffix(last, "_tool_result")
+	default:
+		return false
+	}
+}
+
+// precheckToolNameSet 收集 tools 中声明的名称。存在 MCP 工具集时，
+// 引用的工具名来自远端 MCP 服务，本地无法确认，返回 false 跳过引用检查。
+func precheckToolNameSet(root gjson.Result) (map[string]struct{}, bool) {
+	if mcp := root.Get("mcp_servers"); mcp.IsArray() && len(mcp.Array()) > 0 {
+		return nil, false
+	}
+	names := map[string]struct{}{}
+	tools := root.Get("tools")
+	if !tools.IsArray() {
+		return names, true
+	}
+	for _, tool := range tools.Array() {
+		if strings.HasPrefix(tool.Get("type").String(), "mcp_toolset") {
+			return nil, false
+		}
+		if name := tool.Get("name").String(); name != "" {
+			names[name] = struct{}{}
+		}
+	}
+	return names, true
+}
+
+func precheckContentBlock(block gjson.Result, path string, toolNames map[string]struct{}, checkToolRefs bool, depth int) (string, bool) {
+	if !block.IsObject() || depth > 4 {
+		return "", true
+	}
+	switch block.Get("type").String() {
+	case "text":
+		if text := block.Get("text"); text.Type == gjson.String && strings.TrimSpace(text.String()) == "" {
+			return "messages: text content blocks must contain non-whitespace text", false
+		}
+	case "tool_use", "server_tool_use":
+		if input := block.Get("input"); input.Exists() && !input.IsObject() {
+			return path + ".tool_use.input: Input should be an object", false
+		}
+	case "tool_reference":
+		if checkToolRefs {
+			name := block.Get("tool_name").String()
+			if _, ok := toolNames[name]; name != "" && !ok {
+				return fmt.Sprintf("Tool reference '%s' not found in available tools", name), false
+			}
+		}
+	case "image":
+		if text, ok := precheckBase64Image(block.Get("source"), path); !ok {
+			return text, false
+		}
+	case "tool_result":
+		if inner := block.Get("content"); inner.IsArray() {
+			for k, child := range inner.Array() {
+				if text, ok := precheckContentBlock(child, fmt.Sprintf("%s.content.%d", path, k), toolNames, checkToolRefs, depth+1); !ok {
+					return text, false
+				}
+			}
+		}
+	}
+	return "", true
+}
+
+// precheckBase64Image 校验 base64 图片：数据必须是合法 base64，宽高不得超过 8000 像素。
+// 只读取解码后的头部判断尺寸，无法识别的格式交给上游处理。
+func precheckBase64Image(source gjson.Result, path string) (string, bool) {
+	if !source.IsObject() || source.Get("type").String() != "base64" {
+		return "", true
+	}
+	data := source.Get("data")
+	if data.Type != gjson.String {
+		return "", true
+	}
+	header := &cappedBuffer{limit: anthropicPrecheckImageHeaderBytes}
+	decoder := base64.NewDecoder(base64.StdEncoding, strings.NewReader(data.String()))
+	if _, err := io.Copy(header, decoder); err != nil {
+		return path + ".image.source.base64: invalid base64 data", false
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(header.buf.Bytes()))
+	if err != nil {
+		return "", true
+	}
+	if cfg.Width > anthropicPrecheckMaxImagePixels || cfg.Height > anthropicPrecheckMaxImagePixels {
+		return fmt.Sprintf("%s.image.source.base64.data: At least one of the image dimensions exceed max allowed size: %d pixels", path, anthropicPrecheckMaxImagePixels), false
+	}
+	return "", true
+}
+
+// cappedBuffer 只保留写入数据的前 limit 字节，其余丢弃，用于流式校验大图。
+type cappedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if remain := b.limit - b.buf.Len(); remain > 0 {
+		if len(p) <= remain {
+			_, _ = b.buf.Write(p)
+		} else {
+			_, _ = b.buf.Write(p[:remain])
+		}
+	}
+	return len(p), nil
+}

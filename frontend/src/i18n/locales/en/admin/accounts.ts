@@ -838,6 +838,9 @@ export default {
       },
       anthropic: {
         apiKeyPassthrough: 'Auto passthrough (auth only)',
+        allowNonstandardThinkingDisplay: 'Allow non-standard thinking.display',
+        allowNonstandardThinkingDisplayDesc:
+          'Newer Claude Code versions send values such as display: "updates" that are not in the official docs. On: forward them to this account unchanged. Off: reject such requests locally with 400 instead of sending them upstream. Turn off if this upstream answers "Input should be summarized or omitted".',
         apiKeyPassthroughDesc:
           'Only applies to Anthropic API Key accounts. When enabled, messages/count_tokens are forwarded in passthrough mode with auth replacement only, while billing/concurrency/audit and safety filtering are preserved. Disable to roll back immediately.',
         apiKeyAuthScheme: 'Upstream auth scheme',

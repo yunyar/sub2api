@@ -956,6 +956,9 @@ export default {
       },
       anthropic: {
         apiKeyPassthrough: '自动透传（仅替换认证）',
+        allowNonstandardThinkingDisplay: '允许非标准 thinking.display',
+        allowNonstandardThinkingDisplayDesc:
+          '新版 Claude Code 会发送 display: "updates" 等官方文档之外的取值。开启：原样转发给该账号；关闭：这类请求在网关本地直接返回 400，不再发往该账号上游。上游不支持时（返回「Input should be summarized or omitted」）建议关闭。',
         apiKeyPassthroughDesc:
           '仅对 Anthropic API Key 生效。开启后，messages/count_tokens 请求将透传上游并仅替换认证，保留计费/并发/审计及必要安全过滤；关闭即可回滚到现有兼容链路。',
         apiKeyAuthScheme: '上游认证方式',

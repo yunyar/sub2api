@@ -742,6 +742,26 @@ func isClaude55SignedThinkingModel(model string) bool {
 
 // validateClaude55Request rejects settings that the upstream cannot honor.
 // Call before OAuth mimicry can remove tool_choice or alter thinking defaults.
+// nonstandardThinkingDisplayViolation 在 thinking.display 不是 summarized/omitted 时
+// 返回与上游一致的 400 文案。
+func nonstandardThinkingDisplayViolation(body []byte) (string, bool) {
+	display := gjson.GetBytes(body, "thinking.display")
+	if !display.Exists() {
+		return "", false
+	}
+	switch display.String() {
+	case "summarized", "omitted":
+		if display.Type == gjson.String {
+			return "", false
+		}
+	}
+	thinkingType := gjson.GetBytes(body, "thinking.type").String()
+	if thinkingType == "" {
+		thinkingType = "adaptive"
+	}
+	return fmt.Sprintf("thinking.%s.display: Input should be 'summarized' or 'omitted'", thinkingType), true
+}
+
 func validateClaude55Request(body []byte, model string) error {
 	if !isClaude55SignedThinkingModel(model) {
 		return nil

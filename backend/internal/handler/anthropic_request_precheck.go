@@ -125,11 +125,12 @@ func anthropicRequestPrecheck(body []byte, anthropicBeta string) (string, bool) 
 		}
 	}
 
-	if first := root.Get("messages.0"); first.IsObject() && first.Get("role").String() == "system" {
-		content := first.Get("content")
-		if content.Type == gjson.String || (content.IsArray() && len(content.Array()) > 0) {
-			return "messages.0: use the top-level 'system' parameter for the initial system prompt", false
-		}
+	if msg, ok := precheckAnthropicTopLevelShape(root); !ok {
+		return msg, false
+	}
+
+	if msg, ok := precheckAnthropicMessages(root); !ok {
+		return msg, false
 	}
 
 	return "", true

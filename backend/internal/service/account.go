@@ -2423,6 +2423,17 @@ func (a *Account) IsAnthropicAPIKeyPassthroughEnabled() bool {
 	return ok && enabled
 }
 
+// AnthropicNonstandardThinkingDisplayAllowed 表示账号是否接受 summarized/omitted 以外的
+// thinking.display 取值（如新版 Claude Code 发送的 updates）。默认允许、原样转发；
+// 管理员在账号上关闭后，此类请求在网关本地直接返回 400，不再发往该账号上游。
+func (a *Account) AnthropicNonstandardThinkingDisplayAllowed() bool {
+	if a == nil || a.Extra == nil {
+		return true
+	}
+	blocked, ok := a.Extra["block_nonstandard_thinking_display"].(bool)
+	return !ok || !blocked
+}
+
 // WebSearch 模拟三态常量
 const (
 	WebSearchModeDefault  = "default"  // 跟随渠道配置
