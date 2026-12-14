@@ -77,8 +77,9 @@ func (r *contentModerationTestSettingRepo) Delete(ctx context.Context, key strin
 }
 
 type contentModerationTestRepo struct {
-	mu   sync.Mutex
-	logs []ContentModerationLog
+	mu         sync.Mutex
+	logs       []ContentModerationLog
+	lastFilter ContentModerationLogFilter
 }
 
 func (r *contentModerationTestRepo) CreateLog(ctx context.Context, log *ContentModerationLog) error {
@@ -91,6 +92,9 @@ func (r *contentModerationTestRepo) CreateLog(ctx context.Context, log *ContentM
 }
 
 func (r *contentModerationTestRepo) ListLogs(ctx context.Context, filter ContentModerationLogFilter) ([]ContentModerationLog, *pagination.PaginationResult, error) {
+	r.mu.Lock()
+	r.lastFilter = filter
+	r.mu.Unlock()
 	return nil, nil, nil
 }
 

@@ -228,13 +228,17 @@ func runAntiDistill(c *gin.Context, reqLog *zap.Logger, legacy *service.ContentM
 	result := svc.Check(c.Request.Context(), c, service.AntiDistillCheckInput{
 		RequestID: in.RequestID, UserID: in.UserID, UserEmail: in.UserEmail, APIKeyID: in.APIKeyID, APIKeyName: in.APIKeyName,
 		GroupID: in.GroupID, GroupName: in.GroupName, Platform: in.Provider, Endpoint: in.Endpoint, Protocol: in.Protocol,
-		Model: in.Model, Body: body,
+		Model: in.Model, UserAgent: c.Request.UserAgent(), Body: body,
 	})
 	if result == nil || !result.Blocked {
 		return nil
 	}
 	if result.RetryAfter > 0 {
 		c.Header("Retry-After", strconv.Itoa(int(math.Ceil(result.RetryAfter.Seconds()))))
+	}
+	// 报错带上请求号（即响应头 X-Client-Request-ID），下游不记响应头时也能在错误日志里对回客户。
+	if in.RequestID != "" {
+		result.Message += " (request_id: " + in.RequestID + ")"
 	}
 	if reqLog != nil {
 		reqLog.Info("anti_distill.blocked",

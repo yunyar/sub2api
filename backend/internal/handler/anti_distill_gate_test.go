@@ -112,6 +112,9 @@ func (s *antiDistillGateStore) HasFingerprint(context.Context, string) (bool, er
 func (s *antiDistillGateStore) DeleteFingerprint(context.Context, string) (bool, error) {
 	return false, nil
 }
+func (s *antiDistillGateStore) RiskCounters(context.Context, string, string, string, time.Duration) (int64, int64, error) {
+	return 0, 0, nil
+}
 
 func newAntiDistillGate(t *testing.T) (*service.ContentModerationService, service.AntiDistillStore) {
 	t.Helper()

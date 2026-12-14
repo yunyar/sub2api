@@ -23,6 +23,7 @@ fi
   src/features/anti-distill/__tests__/form.spec.ts \
   src/features/anti-distill/__tests__/AntiDistillView.spec.ts \
   src/features/request-content/__tests__/RequestContentView.spec.ts \
+  src/views/user/__tests__/RiskRequestsView.spec.ts \
   src/views/admin/__tests__/RiskControlView.spec.ts \
   src/components/account/__tests__/autoPauseProbe.spec.ts \
   src/api/__tests__/admin.autoGroups.spec.ts \

@@ -49,6 +49,14 @@ describe('antiDistillLog', () => {
     expect(view.reason).toContain('display=summary')
   })
 
+  it('describes per-request risk scores with feature labels', () => {
+    const view = describeAntiDistillLog(row({ action: 'distill_risk_observe', matched_keyword: 'request_risk', error: 'score=72 features=no_tools,template_reuse tpl_distinct=30 dup=1', violation_count: 0 }), t)
+    expect(view.tone).toBe('observe')
+    expect(view.label).toBe('admin.antiDistill.actions.riskObserve')
+    expect(view.reason).toContain('"score":"72"')
+    expect(view.reason).toContain('admin.antiDistill.riskFeatures.template_reuse')
+  })
+
   it('parses match text, upstream message and fingerprint', () => {
     const parsed = parseAntiDistillDetail(`upstream_status=400 message=blocked as it seems to violate terms fingerprint=${fp}`)
     expect(parsed.fields.upstream_status).toBe('400')

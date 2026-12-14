@@ -118,6 +118,10 @@ func RegisterUserRoutes(
 		}
 
 		// 使用记录（聚合统计属重查询，叠加更严格的按用户限流）
+		if h.RiskRequest != nil {
+			authenticated.GET("/user/risk-requests", panelRateLimiter.Heavy(), h.RiskRequest.List)
+		}
+
 		usage := authenticated.Group("/usage")
 		usage.Use(panelRateLimiter.Heavy())
 		{

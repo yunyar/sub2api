@@ -63,7 +63,7 @@ func TestBuildContentModerationLogWhere_BlockedIncludesAllBlockActions(t *testin
 
 	require.Empty(t, args)
 	sql := strings.Join(where, " AND ")
-	require.Contains(t, sql, "l.action IN ('block', 'keyword_block', 'hash_block', 'distill_param_block', 'distill_prompt_block', 'distill_fp_block')")
+	require.Contains(t, sql, "l.action IN ('block', 'keyword_block', 'hash_block', 'distill_param_block', 'distill_prompt_block', 'distill_fp_block', 'distill_risk_block')")
 	require.NotContains(t, sql, "l.action = 'block'")
 }
 
@@ -154,4 +154,14 @@ func TestContentModerationRepositoryCountFlaggedByUserSince_ExcludesCyberLogOnly
 	require.NoError(t, err)
 	require.Zero(t, count)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestBuildContentModerationLogWhere_DownstreamDistillRequests(t *testing.T) {
+	uid := int64(374)
+	where, args := buildContentModerationLogWhere(service.ContentModerationLogFilter{Result: "distill_requests", UserID: &uid})
+	sql := strings.Join(where, " AND ")
+	require.Contains(t, sql, "l.mode = 'anti_distill'")
+	require.Contains(t, sql, "l.action <> 'distill_penalty'")
+	require.Contains(t, sql, "l.user_id = $1")
+	require.Equal(t, []any{uid}, args)
 }

@@ -169,6 +169,7 @@ export default {
     playground: 'Playground',
     batchImage: 'Batch Images',
     usage: 'Usage',
+    riskRequests: 'Risk requests',
     redeem: 'Redeem',
     affiliate: 'Affiliate Rebates',
     affiliateManagement: 'Affiliate Rebates',

@@ -214,6 +214,7 @@ func ProvideHandlers(
 	asyncImageHandler *AsyncImageHandler,
 	batchImageHandler *BatchImageHandler,
 	communityQRCodeHandler *CommunityQRCodeHandler,
+	riskRequestHandler *RiskRequestHandler,
 	bloomHandler *BloomHandler,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
@@ -245,6 +246,7 @@ func ProvideHandlers(
 		AsyncImage:            asyncImageHandler,
 		BatchImage:            batchImageHandler,
 		CommunityQRCode:       communityQRCodeHandler,
+		RiskRequest:           riskRequestHandler,
 		Bloom:                 bloomHandler,
 	}
 }
@@ -276,6 +278,7 @@ var ProviderSet = wire.NewSet(
 	NewAsyncImageHandler,
 	ProvideBatchImageHandler,
 	NewCommunityQRCodeHandler,
+	NewRiskRequestHandler,
 	NewBloomHandler,
 
 	// Admin handlers

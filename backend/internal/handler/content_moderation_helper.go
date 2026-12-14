@@ -127,6 +127,10 @@ func contentModerationRequestID(ctx context.Context) string {
 	if ctx == nil {
 		return ""
 	}
+	// 优先使用响应头 X-Client-Request-ID 返回给下游的请求号，下游（中转）才能据此对回自己的客户。
+	if requestID, ok := ctx.Value(ctxkey.ClientRequestID).(string); ok && strings.TrimSpace(requestID) != "" {
+		return strings.TrimSpace(requestID)
+	}
 	if requestID, ok := ctx.Value(ctxkey.RequestID).(string); ok {
 		return strings.TrimSpace(requestID)
 	}

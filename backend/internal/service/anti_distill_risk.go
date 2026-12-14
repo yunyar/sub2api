@@ -1,0 +1,188 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/tidwall/gjson"
+)
+
+// 逐条请求风险打分：不看用户，只看这一条请求像不像批量蒸馏。
+// 静态特征在本地解析（<1ms）；模板复用 / 重复提问依赖 Redis 计数（按 API Key 隔离）。
+const (
+	AntiDistillRuleRequestRisk     = "request_risk"
+	AntiDistillActionRiskObserve   = "distill_risk_observe"
+	AntiDistillActionRiskBlock     = "distill_risk_block"
+	antiDistillRiskSystemMinRunes  = 40
+	antiDistillRiskPromptMinRunes  = 200
+	antiDistillRiskPrefixRunes     = 100
+	antiDistillRiskLongOutputToken = 16000
+)
+
+// AntiDistillRiskWeights 每个特征的分值（负数为减分），管理员可调。
+type AntiDistillRiskWeights struct {
+	TemplateReuse int `json:"template_reuse"`
+	Duplicate     int `json:"duplicate"`
+	SingleTurn    int `json:"single_turn"`
+	NoTools       int `json:"no_tools"`
+	ExamStyle     int `json:"exam_style"`
+	LongOutput    int `json:"long_output"`
+	CacheControl  int `json:"cache_control"`
+	MultiTurn     int `json:"multi_turn"`
+	AgentClient   int `json:"agent_client"`
+}
+
+func DefaultAntiDistillRiskWeights() AntiDistillRiskWeights {
+	return AntiDistillRiskWeights{
+		TemplateReuse: 35, Duplicate: 25, SingleTurn: 15, NoTools: 10, ExamStyle: 15, LongOutput: 10,
+		CacheControl: -15, MultiTurn: -20, AgentClient: -30,
+	}
+}
+
+func (w *AntiDistillRiskWeights) clamp() {
+	for _, v := range []*int{&w.TemplateReuse, &w.Duplicate, &w.SingleTurn, &w.NoTools, &w.ExamStyle, &w.LongOutput, &w.CacheControl, &w.MultiTurn, &w.AgentClient} {
+		clampAntiDistillInt(v, -100, 100)
+	}
+}
+
+// antiDistillRiskFeatures 是从请求体解析出的静态特征。
+type antiDistillRiskFeatures struct {
+	SingleTurn, NoTools, ExamStyle, LongOutput, CacheControl, MultiTurn, AgentClient bool
+	TemplateHash, ContentHash                                                        string
+}
+
+var (
+	antiDistillExamPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\b(for each of the following|answer (all )?(of )?the following (\d+ )?questions|generate \d+ (questions|examples|samples|q&a|qa pairs)|create a dataset)\b`),
+		regexp.MustCompile(`(以下|下列)(每一?个|每道|全部|所有)?(问题|题目)|生成\s*\d+\s*(道|个|条|组)(题|问题|样本|问答|数据)|逐题(作答|解答)|构造(训练)?数据集`),
+		regexp.MustCompile(`(?is)json.{0,200}"(reasoning|rationale|chain_of_thought|thought_process)"\s*:`),
+	}
+	antiDistillNumberedLine = regexp.MustCompile(`(?m)^\s*(\d{1,3}|[一二三四五六七八九十]+)\s*[.)、:：]\s*\S`)
+)
+
+func extractAntiDistillRiskFeatures(protocol string, body []byte, system, lastUser, userAgent string) antiDistillRiskFeatures {
+	var f antiDistillRiskFeatures
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return f
+	}
+	root := gjson.ParseBytes(body)
+	turns := 0
+	root.Get("messages").ForEach(func(_, msg gjson.Result) bool {
+		switch msg.Get("role").String() {
+		case "system", "developer":
+		default:
+			turns++
+		}
+		return true
+	})
+	f.SingleTurn = turns == 1
+	f.MultiTurn = turns >= 4
+	f.NoTools = !root.Get("tools").Exists() && !root.Get("functions").Exists()
+	f.CacheControl = bytes.Contains(body, []byte(`"cache_control"`))
+	maxTokens := root.Get("max_tokens").Int()
+	if v := root.Get("max_completion_tokens").Int(); v > maxTokens {
+		maxTokens = v
+	}
+	budget := root.Get("thinking.budget_tokens").Int()
+	f.LongOutput = f.SingleTurn && (maxTokens >= antiDistillRiskLongOutputToken || budget >= antiDistillRiskLongOutputToken)
+	ua := strings.ToLower(userAgent)
+	meta := root.Get("metadata.user_id").String()
+	f.AgentClient = strings.Contains(ua, "claude-cli") || strings.Contains(ua, "claude-code") ||
+		strings.Contains(meta, "_session_") || strings.Contains(meta, `"session_id"`)
+	for _, re := range antiDistillExamPatterns {
+		if re.MatchString(lastUser) || re.MatchString(system) {
+			f.ExamStyle = true
+			break
+		}
+	}
+	if !f.ExamStyle && len(antiDistillNumberedLine.FindAllStringIndex(lastUser, 6)) >= 5 {
+		f.ExamStyle = true
+	}
+	switch {
+	case utf8.RuneCountInString(strings.TrimSpace(system)) >= antiDistillRiskSystemMinRunes:
+		f.TemplateHash = AntiDistillFingerprint("s:" + system)
+	case utf8.RuneCountInString(lastUser) >= antiDistillRiskPromptMinRunes:
+		f.TemplateHash = AntiDistillFingerprint("p:" + trimAntiDistillRunes(lastUser, antiDistillRiskPrefixRunes))
+	}
+	if strings.TrimSpace(lastUser) != "" {
+		f.ContentHash = AntiDistillFingerprint(lastUser)
+	}
+	return f
+}
+
+// scoreAntiDistillRisk 返回 0-100 分与命中的特征名（按名称排序，便于展示与测试）。
+func scoreAntiDistillRisk(f antiDistillRiskFeatures, templateReuse, duplicate bool, w AntiDistillRiskWeights) (int, []string) {
+	score := 0
+	var hits []string
+	add := func(on bool, name string, weight int) {
+		if on && weight != 0 {
+			score += weight
+			hits = append(hits, name)
+		}
+	}
+	add(templateReuse, "template_reuse", w.TemplateReuse)
+	add(duplicate, "duplicate", w.Duplicate)
+	add(f.SingleTurn, "single_turn", w.SingleTurn)
+	add(f.NoTools, "no_tools", w.NoTools)
+	add(f.ExamStyle, "exam_style", w.ExamStyle)
+	add(f.LongOutput, "long_output", w.LongOutput)
+	add(f.CacheControl, "cache_control", w.CacheControl)
+	add(f.MultiTurn, "multi_turn", w.MultiTurn)
+	add(f.AgentClient, "agent_client", w.AgentClient)
+	if score < 0 {
+		score = 0
+	}
+	if score > 100 {
+		score = 100
+	}
+	sort.Strings(hits)
+	return score, hits
+}
+
+// assessRisk 计算单条请求的风险分；block=true 表示达到拦截阈值（仅 enforce 模式）。
+func (s *AntiDistillService) assessRisk(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, system, lastUser string) *AntiDistillDecision {
+	f := extractAntiDistillRiskFeatures(input.Protocol, input.Body, system, lastUser, input.UserAgent)
+	return s.finishRisk(ctx, cfg, input, f, lastUser)
+}
+
+func (s *AntiDistillService) finishRisk(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, f antiDistillRiskFeatures, lastUser string) *AntiDistillDecision {
+	var distinct, dup int64
+	if s.store != nil && (f.TemplateHash != "" || f.ContentHash != "") {
+		scope := strconv.FormatInt(input.APIKeyID, 10)
+		var err error
+		distinct, dup, err = s.store.RiskCounters(ctx, scope, f.TemplateHash, f.ContentHash, cfg.riskWindow())
+		if err != nil {
+			slog.Warn("anti_distill.risk_counters_failed", "error", err)
+		}
+	}
+	templateReuse := f.TemplateHash != "" && distinct >= int64(cfg.RiskTemplateMin)
+	duplicate := f.ContentHash != "" && dup >= int64(cfg.RiskDuplicateMin)
+	score, hits := scoreAntiDistillRisk(f, templateReuse, duplicate, cfg.RiskWeights)
+	if score < cfg.RiskObserveScore {
+		return nil
+	}
+	detail := fmt.Sprintf("score=%d features=%s tpl_distinct=%d dup=%d", score, strings.Join(hits, ","), distinct, dup)
+	excerpt := trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes)
+	input.Body = nil
+	input.riskScore = score
+	if cfg.Mode == AntiDistillModeEnforce && cfg.RiskBlockScore > 0 && score >= cfg.RiskBlockScore {
+		s.recordAsync(cfg, input, AntiDistillActionRiskBlock, AntiDistillRuleRequestRisk, cfg.PointsRisk, detail, excerpt)
+		s.blocked.Add(1)
+		return &AntiDistillDecision{Blocked: true, StatusCode: http.StatusForbidden, ErrorType: "permission_error", Message: cfg.BlockMessage, Rule: AntiDistillRuleRequestRisk}
+	}
+	s.recordAsync(cfg, input, AntiDistillActionRiskObserve, AntiDistillRuleRequestRisk, 0, detail, excerpt)
+	return nil
+}
+
+func (cfg *AntiDistillConfig) riskWindow() time.Duration {
+	return time.Duration(cfg.RiskWindowMinutes) * time.Minute
+}

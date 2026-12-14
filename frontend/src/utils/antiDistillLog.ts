@@ -24,6 +24,7 @@ const ruleKeys: Record<string, string> = {
   prompt_custom: 'promptCustom',
   upstream_fingerprint: 'fingerprint',
   upstream_refusal: 'upstreamRefusal',
+  request_risk: 'requestRisk',
 }
 
 export function isAntiDistillLog(row: Pick<ContentModerationLog, 'mode' | 'action'> | null | undefined): boolean {
@@ -100,6 +101,22 @@ export function describeAntiDistillLog(row: ContentModerationLog, t: Translate):
         ? t('admin.antiDistill.reasons.promptMatched', { rule: ruleLabel, match: parsed.matched })
         : t('admin.antiDistill.reasons.prompt', { rule: ruleLabel })
       return { ...base, tone: observe ? 'observe' : 'block', label: t(observe ? 'admin.antiDistill.actions.promptObserve' : 'admin.antiDistill.actions.promptBlock'), reason }
+    }
+    case 'distill_risk_observe':
+    case 'distill_risk_block': {
+      const observe = row.action === 'distill_risk_observe'
+      const f = parsed.fields
+      const features = (f.features || '')
+        .split(',')
+        .filter(Boolean)
+        .map((k) => t(`admin.antiDistill.riskFeatures.${k}`))
+        .join('、')
+      return {
+        ...base,
+        tone: observe ? 'observe' : 'block',
+        label: t(observe ? 'admin.antiDistill.actions.riskObserve' : 'admin.antiDistill.actions.riskBlock'),
+        reason: t('admin.antiDistill.reasons.risk', { score: f.score || '-', features: features || '-' }),
+      }
     }
     case 'distill_fp_block':
       return { ...base, tone: 'block', label: t('admin.antiDistill.actions.fingerprintBlock'), reason: t('admin.antiDistill.reasons.fingerprint') }

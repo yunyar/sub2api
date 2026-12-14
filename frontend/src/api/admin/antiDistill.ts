@@ -3,6 +3,18 @@ import { apiClient } from '../client'
 export type AntiDistillMode = 'enforce' | 'observe'
 export type AntiDistillChargeMode = 'fixed' | 'ladder'
 
+export interface AntiDistillRiskWeights {
+  template_reuse: number
+  duplicate: number
+  single_turn: number
+  no_tools: number
+  exam_style: number
+  long_output: number
+  cache_control: number
+  multi_turn: number
+  agent_client: number
+}
+
 export interface AntiDistillConfig {
   enabled: boolean
   mode: AntiDistillMode
@@ -13,6 +25,14 @@ export interface AntiDistillConfig {
   fingerprint_enabled: boolean
   fingerprint_ttl_days: number
   block_message: string
+  risk_enabled: boolean
+  risk_observe_score: number
+  risk_block_score: number
+  risk_window_minutes: number
+  risk_template_min: number
+  risk_duplicate_min: number
+  risk_weights: AntiDistillRiskWeights
+  points_risk: number
   points_param: number
   points_prompt: number
   points_fingerprint: number

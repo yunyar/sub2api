@@ -169,6 +169,7 @@ export default {
     playground: '游乐场',
     batchImage: '批量生图',
     usage: '使用记录',
+    riskRequests: '风险请求',
     redeem: '兑换',
     affiliate: '邀请返利',
     affiliateManagement: '邀请返利',

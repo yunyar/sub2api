@@ -278,10 +278,13 @@ func buildContentModerationLogWhere(filter service.ContentModerationLogFilter) (
 	case "hit", "flagged":
 		where = append(where, "l.flagged = TRUE")
 	case "blocked", "block":
-		where = append(where, "l.action IN ('block', 'keyword_block', 'hash_block', 'distill_param_block', 'distill_prompt_block', 'distill_fp_block')")
+		where = append(where, "l.action IN ('block', 'keyword_block', 'hash_block', 'distill_param_block', 'distill_prompt_block', 'distill_fp_block', 'distill_risk_block')")
 	case "distill", "anti_distill":
 		// 防蒸馏前置拦截、上游拒答与处置记录（mode 与 service.antiDistillLogMode 一致）
 		where = append(where, "l.mode = 'anti_distill'")
+	case "distill_requests":
+		// 下游可见的逐条请求记录（排除处置记录）
+		where = append(where, "l.mode = 'anti_distill'", "l.action <> 'distill_penalty'")
 	case "pass", "allow":
 		where = append(where, "l.flagged = FALSE AND l.error = '' AND l.mode <> 'anti_distill'")
 	case "error":
@@ -292,6 +295,9 @@ func buildContentModerationLogWhere(filter service.ContentModerationLogFilter) (
 	}
 	if filter.GroupID != nil {
 		add("l.group_id = $%d", *filter.GroupID)
+	}
+	if filter.UserID != nil {
+		add("l.user_id = $%d", *filter.UserID)
 	}
 	if endpoint := strings.TrimSpace(filter.Endpoint); endpoint != "" {
 		add("l.endpoint = $%d", endpoint)

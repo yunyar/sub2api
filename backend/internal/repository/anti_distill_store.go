@@ -266,3 +266,42 @@ func (s *antiDistillStore) HistoryCount(ctx context.Context, kind string, userID
 	n, err := s.rdb.ZCount(ctx, antiDistillHistoryKey(kind, userID), strconv.FormatInt(at.Add(-window).UnixMilli(), 10), "+inf").Result()
 	return int(n), err
 }
+
+const (
+	antiDistillRiskTemplatePrefix = "anti_distill:risk:tpl:" // HyperLogLog：模板下的不同问题
+	antiDistillRiskDupPrefix      = "anti_distill:risk:dup:" // 计数：同一问题出现次数
+)
+
+// RiskCounters 用一次 pipeline 完成模板去重计数与重复提问计数；窗口从首次出现开始计时。
+func (s *antiDistillStore) RiskCounters(ctx context.Context, scope, templateHash, contentHash string, window time.Duration) (int64, int64, error) {
+	if err := s.ready(); err != nil {
+		return 0, 0, err
+	}
+	if window <= 0 {
+		window = time.Hour
+	}
+	pipe := s.rdb.Pipeline()
+	var distinctCmd, dupCmd *redis.IntCmd
+	if templateHash != "" && contentHash != "" {
+		key := antiDistillRiskTemplatePrefix + scope + ":" + templateHash
+		pipe.PFAdd(ctx, key, contentHash)
+		pipe.ExpireNX(ctx, key, window)
+		distinctCmd = pipe.PFCount(ctx, key)
+	}
+	if contentHash != "" {
+		key := antiDistillRiskDupPrefix + scope + ":" + contentHash
+		dupCmd = pipe.Incr(ctx, key)
+		pipe.ExpireNX(ctx, key, window)
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		return 0, 0, err
+	}
+	var distinct, dup int64
+	if distinctCmd != nil {
+		distinct = distinctCmd.Val()
+	}
+	if dupCmd != nil {
+		dup = dupCmd.Val()
+	}
+	return distinct, dup, nil
+}

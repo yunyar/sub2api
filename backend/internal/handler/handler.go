@@ -75,6 +75,7 @@ type Handlers struct {
 	AsyncImage            *AsyncImageHandler
 	BatchImage            *BatchImageHandler
 	CommunityQRCode       *CommunityQRCodeHandler
+	RiskRequest           *RiskRequestHandler
 	Bloom                 *BloomHandler
 }
 

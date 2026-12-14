@@ -1,5 +1,6 @@
 import adminAccessKeys from './adminAccessKeys'
 import mcp from './mcp'
+import riskRequests from './riskRequests'
 import landing from './landing'
 import common from './common'
 import dashboard from './dashboard'
@@ -17,6 +18,7 @@ import bloomPlanner from './bloomPlanner'
 export default {
   adminAccessKeys,
   mcp,
+  riskRequests,
   bloom,
   bloomPlanner,
   ...landing,

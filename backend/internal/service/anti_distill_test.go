@@ -23,6 +23,8 @@ type antiDistillMemStore struct {
 	cooldowns map[string]time.Time
 	fps       map[string]time.Time
 	events    map[string][]time.Time
+	riskTpl   map[string]map[string]struct{}
+	riskDup   map[string]int64
 	now       func() time.Time
 }
 
@@ -34,7 +36,8 @@ type antiDistillMemPoint struct {
 func newAntiDistillMemStore(now func() time.Time) *antiDistillMemStore {
 	return &antiDistillMemStore{
 		points: map[int64]map[string]antiDistillMemPoint{}, suspended: map[int64]time.Time{}, history: map[int64][]time.Time{},
-		cooldowns: map[string]time.Time{}, fps: map[string]time.Time{}, events: map[string][]time.Time{}, now: now,
+		cooldowns: map[string]time.Time{}, fps: map[string]time.Time{}, events: map[string][]time.Time{},
+		riskTpl: map[string]map[string]struct{}{}, riskDup: map[string]int64{}, now: now,
 	}
 }
 
@@ -181,6 +184,26 @@ func (m *antiDistillMemStore) DeleteFingerprint(_ context.Context, fp string) (b
 	_, ok := m.fps[fp]
 	delete(m.fps, fp)
 	return ok, nil
+}
+
+func (m *antiDistillMemStore) RiskCounters(_ context.Context, scope, tpl, content string, _ time.Duration) (int64, int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var distinct int64
+	if tpl != "" && content != "" {
+		k := scope + ":" + tpl
+		if m.riskTpl[k] == nil {
+			m.riskTpl[k] = map[string]struct{}{}
+		}
+		m.riskTpl[k][content] = struct{}{}
+		distinct = int64(len(m.riskTpl[k]))
+	}
+	var dup int64
+	if content != "" {
+		m.riskDup[scope+":"+content]++
+		dup = m.riskDup[scope+":"+content]
+	}
+	return distinct, dup, nil
 }
 
 type antiDistillTestUserRepo struct {

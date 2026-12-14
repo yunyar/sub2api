@@ -266,6 +266,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/risk-requests',
+    name: 'RiskRequests',
+    component: () => import('@/views/user/RiskRequestsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Risk requests',
+      titleKey: 'riskRequests.title',
+      descriptionKey: 'riskRequests.description'
+    }
+  },
+  {
     path: '/redeem',
     name: 'Redeem',
     component: () => import('@/views/user/RedeemView.vue'),

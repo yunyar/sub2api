@@ -64,6 +64,16 @@ type AntiDistillConfig struct {
 	FingerprintTTLDays int      `json:"fingerprint_ttl_days"`
 	BlockMessage       string   `json:"block_message"`
 
+	// 逐条请求风险打分：达到 RiskObserveScore 记观察记录；RiskBlockScore>0 且 enforce 时达到即拦截。
+	RiskEnabled       bool                   `json:"risk_enabled"`
+	RiskObserveScore  int                    `json:"risk_observe_score"`
+	RiskBlockScore    int                    `json:"risk_block_score"`
+	RiskWindowMinutes int                    `json:"risk_window_minutes"`
+	RiskTemplateMin   int                    `json:"risk_template_min"`
+	RiskDuplicateMin  int                    `json:"risk_duplicate_min"`
+	RiskWeights       AntiDistillRiskWeights `json:"risk_weights"`
+	PointsRisk        int                    `json:"points_risk"`
+
 	// 积分：每类命中加多少分，以及累计窗口（小时）。
 	PointsParam           int `json:"points_param"`
 	PointsPrompt          int `json:"points_prompt"`
@@ -120,6 +130,13 @@ func DefaultAntiDistillConfig() *AntiDistillConfig {
 		FingerprintEnabled:     true,
 		FingerprintTTLDays:     30,
 		BlockMessage:           "请求命中模型使用政策风险规则（禁止提取模型推理过程或蒸馏模型输出），已被拦截",
+		RiskEnabled:            true,
+		RiskObserveScore:       60,
+		RiskWindowMinutes:      60,
+		RiskTemplateMin:        20,
+		RiskDuplicateMin:       3,
+		RiskWeights:            DefaultAntiDistillRiskWeights(),
+		PointsRisk:             2,
 		PointsParam:            1,
 		PointsPrompt:           2,
 		PointsFingerprint:      2,
@@ -174,6 +191,13 @@ func (cfg *AntiDistillConfig) normalize() {
 		cfg.Mode = AntiDistillModeEnforce
 	}
 	cfg.GroupIDs = normalizeInt64IDs(cfg.GroupIDs)
+	clampAntiDistillInt(&cfg.RiskObserveScore, 1, 100)
+	clampAntiDistillInt(&cfg.RiskBlockScore, 0, 100)
+	clampAntiDistillInt(&cfg.RiskWindowMinutes, 5, 1440)
+	clampAntiDistillInt(&cfg.RiskTemplateMin, 2, 100000)
+	clampAntiDistillInt(&cfg.RiskDuplicateMin, 2, 10000)
+	clampAntiDistillInt(&cfg.PointsRisk, 0, 100)
+	cfg.RiskWeights.clamp()
 	cfg.ExemptUserIDs = normalizeInt64IDs(cfg.ExemptUserIDs)
 	if cfg.FingerprintTTLDays <= 0 {
 		cfg.FingerprintTTLDays = def.FingerprintTTLDays
@@ -318,6 +342,8 @@ type AntiDistillStore interface {
 	AddFingerprint(ctx context.Context, fingerprint string, ttl time.Duration) error
 	HasFingerprint(ctx context.Context, fingerprint string) (bool, error)
 	DeleteFingerprint(ctx context.Context, fingerprint string) (bool, error)
+	// RiskCounters 在窗口内统计：同一模板下出现过多少个不同问题、同一问题出现了几次（按 scope 隔离）。
+	RiskCounters(ctx context.Context, scope, templateHash, contentHash string, window time.Duration) (distinct int64, duplicate int64, err error)
 }
 
 type AntiDistillSuspension struct {
@@ -340,7 +366,10 @@ type AntiDistillCheckInput struct {
 	Endpoint   string
 	Protocol   string
 	Model      string
+	UserAgent  string
 	Body       []byte
+
+	riskScore int // 风险打分记录专用：写入 highest_score
 }
 
 // AntiDistillDecision 前置检查结果；Blocked 时请求不会进入选号/上游。
@@ -593,6 +622,18 @@ func (s *AntiDistillService) Check(ctx context.Context, c *gin.Context, input An
 			s.recordAsync(cfg, input, AntiDistillActionPromptObserve, finding.Rule, 0, detail, excerpt)
 		}
 	}
+
+	// ⑤ 逐条风险打分：只观察时异步计算（不增加延迟）；配置了拦截阈值时同步计算。
+	if cfg.RiskEnabled {
+		if enforce && cfg.RiskBlockScore > 0 {
+			return s.assessRisk(ctx, cfg, input, system, lastUser)
+		}
+		features := extractAntiDistillRiskFeatures(input.Protocol, input.Body, system, lastUser, input.UserAgent)
+		in := stripAntiDistillBody(input)
+		s.goAsync(func(ctx context.Context) {
+			s.finishRisk(ctx, cfg, in, features, lastUser)
+		})
+	}
 	return nil
 }
 
@@ -700,6 +741,9 @@ func (s *AntiDistillService) newLog(input AntiDistillCheckInput, action, rule st
 	score := 0.0
 	if flagged {
 		score = 1.0
+	}
+	if input.riskScore > 0 {
+		score = float64(input.riskScore) / 100
 	}
 	return &ContentModerationLog{
 		RequestID: input.RequestID, UserID: userID, UserEmail: input.UserEmail, APIKeyID: apiKeyID, APIKeyName: input.APIKeyName,
@@ -993,7 +1037,8 @@ func buildAntiDistillEmail(site, level string, input AntiDistillCheckInput, tota
 <p>您好，</p>
 <p>您的账户 <b>%s</b> 在过去 %d 小时内的请求多次命中模型使用政策风险规则（提取模型推理过程 / 蒸馏模型输出 / 被上游判定为逆向复制模型输出），累计风险积分 <b>%d</b>。</p>
 <p>%s</p>
-<p>涉及的请求号：</p><ul>%s</ul>
+<p>涉及的请求号（即响应头 X-Client-Request-ID，可据此对应到您的终端客户）：</p><ul>%s</ul>
+<p>完整明细可在用户后台「风险请求」页面查看，或用您的 API Key 调用 <code>GET /v1/sub2api/risk-requests</code> 拉取（支持 <code>format=csv</code>）。</p>
 <p>本服务禁止将模型用于蒸馏、提取推理过程或批量生成训练数据。继续命中将依次触发：%s。</p>
 <p>如有疑问，请直接回复本邮件申诉。</p>
 <p>— %s</p></div>`,

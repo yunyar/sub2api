@@ -22,6 +22,7 @@ export class AntiDistillFormError extends Error {
 export function toAntiDistillForm(config: AntiDistillConfig): AntiDistillForm {
   return {
     ...config,
+    risk_weights: { ...config.risk_weights },
     group_ids: (config.group_ids || []).join(','),
     exempt_user_ids: (config.exempt_user_ids || []).join(','),
     suspend_minutes: (config.suspend_minutes || []).join(','),
@@ -53,6 +54,13 @@ export function fromAntiDistillForm(form: AntiDistillForm): AntiDistillConfig {
     ...form,
     fingerprint_ttl_days: num(form.fingerprint_ttl_days),
     points_param: num(form.points_param),
+    points_risk: num(form.points_risk),
+    risk_observe_score: num(form.risk_observe_score),
+    risk_block_score: num(form.risk_block_score),
+    risk_window_minutes: num(form.risk_window_minutes),
+    risk_template_min: num(form.risk_template_min),
+    risk_duplicate_min: num(form.risk_duplicate_min),
+    risk_weights: Object.fromEntries(Object.entries(form.risk_weights || {}).map(([k, v]) => [k, num(v)])) as unknown as AntiDistillConfig['risk_weights'],
     points_prompt: num(form.points_prompt),
     points_fingerprint: num(form.points_fingerprint),
     points_upstream_refusal: num(form.points_upstream_refusal),

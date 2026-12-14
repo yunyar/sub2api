@@ -97,6 +97,33 @@
           </div>
         </section>
 
+        <!-- 逐条风险打分 -->
+        <section class="card space-y-4 p-5 xl:col-span-2" data-test="anti-distill-risk">
+          <div class="flex items-center justify-between gap-4">
+            <div>
+              <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.antiDistill.sections.risk') }}</h2>
+              <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.sections.riskHint') }}</p>
+            </div>
+            <Toggle v-model="form.risk_enabled" />
+          </div>
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div v-for="field in riskFields" :key="field.key">
+              <label class="input-label">{{ t(field.label) }}</label>
+              <input v-model.number="form[field.key]" type="number" :min="field.min" :max="field.max" class="input" />
+              <p v-if="field.hint" class="input-hint">{{ t(field.hint) }}</p>
+            </div>
+          </div>
+          <div>
+            <p class="input-label">{{ t('admin.antiDistill.fields.riskWeights') }}</p>
+            <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+              <div v-for="key in riskWeightKeys" :key="key">
+                <label class="text-xs text-gray-500 dark:text-gray-400">{{ t(`admin.antiDistill.riskFeatures.${key}`) }}</label>
+                <input v-model.number="form.risk_weights[key]" type="number" min="-100" max="100" class="input" />
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- 分级处置 -->
         <section class="card space-y-5 p-5 xl:col-span-2">
           <div class="flex items-center justify-between gap-4">
@@ -321,9 +348,20 @@ const toggleLabels: Record<BoolKey, string> = {
   charge_enabled: 'admin.antiDistill.fields.chargeEnabled',
   reset_points_after_charge: 'admin.antiDistill.fields.resetAfterCharge',
   exempt_admins: 'admin.antiDistill.fields.exemptAdmins',
+  risk_enabled: 'admin.antiDistill.sections.risk',
 }
 
 const detectionToggles: BoolKey[] = ['enabled', 'block_invalid_params', 'prompt_rules_enabled', 'fingerprint_enabled']
+
+const riskFields: FieldDef[] = [
+  { key: 'risk_observe_score', label: 'admin.antiDistill.fields.riskObserveScore', min: 1, max: 100 },
+  { key: 'risk_block_score', label: 'admin.antiDistill.fields.riskBlockScore', hint: 'admin.antiDistill.fields.riskBlockScoreHint', min: 0, max: 100 },
+  { key: 'points_risk', label: 'admin.antiDistill.fields.pointsRisk', min: 0, max: 100 },
+  { key: 'risk_window_minutes', label: 'admin.antiDistill.fields.riskWindow', min: 5, max: 1440 },
+  { key: 'risk_template_min', label: 'admin.antiDistill.fields.riskTemplateMin', hint: 'admin.antiDistill.fields.riskTemplateMinHint', min: 2 },
+  { key: 'risk_duplicate_min', label: 'admin.antiDistill.fields.riskDuplicateMin', min: 2 },
+]
+const riskWeightKeys = ['template_reuse', 'duplicate', 'single_turn', 'no_tools', 'exam_style', 'long_output', 'cache_control', 'multi_turn', 'agent_client'] as const
 
 const pointFields: FieldDef[] = [
   { key: 'points_prompt', label: 'admin.antiDistill.fields.pointsPrompt', min: 0, max: 100 },
