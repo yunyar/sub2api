@@ -403,11 +403,11 @@ func TestAntiDistillParamBlockPointsOnlyForExtractionValues(t *testing.T) {
 	f := newAntiDistillFixture(t, nil, &User{ID: 374, Role: RoleUser})
 	ctx := context.Background()
 	for i := 0; i < 5; i++ {
-		d := f.svc.Check(ctx, newAntiDistillGin(), antiDistillTestInput(`{"thinking":{"type":"adaptive","display":"summary"},"messages":[]}`, "typo-"+string(rune('a'+i))))
-		require.True(t, d.Blocked)
+		d := f.svc.Check(ctx, newAntiDistillGin(), antiDistillTestInput(`{"thinking":{"type":"adaptive","display":"updates"},"messages":[]}`, "upd-"+string(rune('a'+i))))
+		require.True(t, d == nil || !d.Blocked, "非提取类取值交给上游判断，不拦截")
 	}
 	total, _ := f.store.AddPoints(ctx, 374, "", 0, *f.clock, 24*time.Hour)
-	require.Zero(t, total, "拼写错误类非法取值只拦截不计分")
+	require.Zero(t, total, "非提取类取值不计分")
 
 	f.svc.Check(ctx, newAntiDistillGin(), antiDistillTestInput(`{"thinking":{"type":"adaptive","display":"raw"},"messages":[]}`, "raw-1"))
 	total, _ = f.store.AddPoints(ctx, 374, "", 0, *f.clock, 24*time.Hour)

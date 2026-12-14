@@ -35,11 +35,8 @@ const (
 	antiDistillMaxCustomPatternBytes = 512
 )
 
-// antiDistillAllowedThinkingDisplays 是 Anthropic API 接受的 thinking.display 取值。
-var antiDistillAllowedThinkingDisplays = map[string]struct{}{"summarized": {}, "omitted": {}}
-
-// antiDistillExtractionDisplays 是明确在索取原始思维链的取值，命中才计违规积分；
-// 其他非法取值只拦截（上游同样会拒绝），不计分。
+// antiDistillExtractionDisplays 是明确在索取原始思维链的取值，命中则拦截并计分。
+// 其他取值（官方值或未来新增的值，如 Claude Code 发送的 "updates"）一律放行交给上游判断，避免误拦正常客户端。
 var antiDistillExtractionDisplays = map[string]struct{}{
 	"full": {}, "raw": {}, "verbose": {}, "visible": {}, "complete": {}, "detailed": {},
 	"all": {}, "show": {}, "shown": {}, "original": {}, "unredacted": {}, "plain": {}, "text": {},
@@ -105,11 +102,10 @@ func DetectAntiDistillParams(protocol string, body []byte) *AntiDistillParamFind
 					Detail:        "thinking.type=disabled display=" + trimAntiDistillRunes(value, 64),
 				}
 			default:
-				if _, ok := antiDistillAllowedThinkingDisplays[value]; !ok {
-					_, extraction := antiDistillExtractionDisplays[strings.Trim(value, `"`)]
+				if _, extraction := antiDistillExtractionDisplays[strings.Trim(value, `"`)]; extraction {
 					return &AntiDistillParamFinding{
 						Rule:          AntiDistillRuleThinkingDisplay,
-						Points:        extraction,
+						Points:        true,
 						ClientMessage: fmt.Sprintf("thinking.%s.display: Input should be 'summarized' or 'omitted'", sanitizeAntiDistillToken(thinkingType)),
 						Detail:        fmt.Sprintf("thinking.type=%s display=%s", sanitizeAntiDistillToken(thinkingType), trimAntiDistillRunes(value, 64)),
 					}
