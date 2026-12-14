@@ -7,12 +7,11 @@ import (
 	"image"
 	_ "image/gif"  // 注册 GIF 解码器，用于读取图片尺寸
 	_ "image/jpeg" // 注册 JPEG 解码器
-	_ "image/png"  // 注册 PNG 解码器
+	_ "image/png"  // 注册 PNG 解码器（不注册 WebP：x/image/webp 有已知漏洞，WebP 图片跳过尺寸检查）
 	"io"
 	"strings"
 
 	"github.com/tidwall/gjson"
-	_ "golang.org/x/image/webp" // 注册 WebP 解码器
 )
 
 // anthropicPrecheckMaxImagePixels 是 Claude 上游对单张图片宽高的硬上限。
