@@ -28,8 +28,17 @@ const (
 	checkPaidResultAlreadyPaid         = "already_paid"
 	checkPaidResultCancelled           = "cancelled"
 	checkPaidResultConfirmationPending = "confirmation_pending"
+	// checkPaidResultQueryFailed means the upstream status is unknown: the
+	// order may already be paid, so expiry must not close it yet.
+	checkPaidResultQueryFailed = "query_failed"
 
 	pendingPaymentReconcileLimit = 20
+
+	// paymentExpiryQueryRetryWindow bounds how long the expiry job keeps a
+	// timed-out order pending while the upstream status query keeps failing.
+	// After it the order expires anyway; a late success webhook still
+	// recovers it.
+	paymentExpiryQueryRetryWindow = time.Hour
 )
 
 type checkPaidOptions struct {
@@ -134,6 +143,10 @@ func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, 
 				return "", infraerrors.Conflict("PAYMENT_CONFIRMATION_PENDING", "payment confirmation is pending; retry later")
 			}
 			confirmationPending = true
+		case checkPaidResultQueryFailed:
+			if fs == OrderStatusExpired && time.Since(o.ExpiresAt) < paymentExpiryQueryRetryWindow {
+				return checkPaidResultQueryFailed, nil
+			}
 		}
 	}
 	c, err := s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(o.ID), paymentorder.StatusEQ(OrderStatusPending)).SetStatus(fs).Save(ctx)
@@ -193,7 +206,7 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 		if strings.EqualFold(strings.TrimSpace(prov.ProviderKey()), payment.TypeEasyPay) {
 			return checkPaidResultConfirmationPending
 		}
-		return ""
+		return checkPaidResultQueryFailed
 	}
 	if resp == nil {
 		if strings.EqualFold(strings.TrimSpace(prov.ProviderKey()), payment.TypeEasyPay) {
@@ -441,6 +454,10 @@ func (s *PaymentService) ExpireTimedOutOrders(ctx context.Context) (int, error) 
 		}
 		if outcome == checkPaidResultAlreadyPaid {
 			slog.Info("order was paid during expiry", "orderID", o.ID)
+			continue
+		}
+		if outcome == checkPaidResultQueryFailed {
+			slog.Warn("upstream query failed, keeping order pending for the next expiry run", "orderID", o.ID)
 			continue
 		}
 		if outcome != "" {

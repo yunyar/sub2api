@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"os"
 	"path/filepath"
 	"sync"
@@ -118,7 +119,7 @@ func TestCNOfficialConcurrentRefreshAndBillingReads(t *testing.T) {
 					return
 				}
 				svc.GetStatus()
-				svc.ListModelNamesByProvider("moonshot")
+				svc.ListModelNamesForPlatform(domain.PlatformSpec{LiteLLMProvider: "moonshot"})
 			}
 		}()
 	}

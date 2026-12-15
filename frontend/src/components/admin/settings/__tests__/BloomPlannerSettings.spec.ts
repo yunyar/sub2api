@@ -67,7 +67,7 @@ describe('BloomPlannerSettings', () => {
     expect(wrapper.findAll('option').map((option) => option.attributes('value'))).toEqual(['0', '1', '3'])
     expect(wrapper.get('select').text()).toContain('7 balance units remaining')
     expect(wrapper.html()).not.toContain('private-key-value')
-    expect(wrapper.text()).toContain('billed under that key')
+    expect(wrapper.text()).toContain('billed under the selected administrator key')
     const save = wrapper.get('button.btn-primary')
     expect(save.attributes('disabled')).toBeDefined()
     await wrapper.get('select').setValue('3')
