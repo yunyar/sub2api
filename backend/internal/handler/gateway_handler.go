@@ -239,6 +239,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	if h.rejectMalformedAnthropicRequest(c, reqLog, apiKey, reqModel, channelMapping.MappedModel, body) {
 		return
 	}
+	if memoKey, ok := h.anthropicRejectionKeyFor(c, apiKey, reqModel, channelMapping.MappedModel, body); ok {
+		if h.replayAnthropicRejection(c, memoKey) {
+			return
+		}
+		defer rememberAnthropicRejection(c, memoKey)
+	}
 
 	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolAnthropicMessages, reqModel, body); decision != nil && !decision.AllowNextStage {
 		h.anthropicSecurityAuditError(c, decision)

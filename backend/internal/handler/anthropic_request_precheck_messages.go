@@ -17,6 +17,17 @@ import (
 // anthropicPrecheckMaxImagePixels 是 Claude 上游对单张图片宽高的硬上限。
 const anthropicPrecheckMaxImagePixels = 8000
 
+// 一个请求里图片超过 anthropicPrecheckManyImagesThreshold 张时，上游把单张宽高上限降到
+// anthropicPrecheckManyImagesMaxPixels（上游原文 "for many-image requests: 3000 pixels"）。
+const (
+	anthropicPrecheckManyImagesThreshold = 20
+	anthropicPrecheckManyImagesMaxPixels = 3000
+)
+
+// anthropicPrecheckMaxImageBytes 是上游对单张图片的大小上限（上游原文 "image exceeds 10 MB maximum"）。
+// 这里按解码后的字节数判断：上游按 base64 长度还是解码后长度计算都不会比它更宽松，不会误拦。
+const anthropicPrecheckMaxImageBytes = 10 << 20
+
 // anthropicPrecheckImageHeaderBytes 是读取图片尺寸时保留的解码后前缀长度，
 // 足以覆盖 PNG/GIF/WebP 头部和绝大多数 JPEG 的 SOF 段。
 const anthropicPrecheckImageHeaderBytes = 256 << 10
@@ -42,6 +53,11 @@ func precheckAnthropicMessages(root gjson.Result) (string, bool) {
 	}
 	list := messages.Array()
 	toolNames, checkToolRefs := precheckToolNameSet(root)
+	imageLimit := anthropicPrecheckMaxImagePixels
+	if countAnthropicImages(list) > anthropicPrecheckManyImagesThreshold {
+		imageLimit = anthropicPrecheckManyImagesMaxPixels
+	}
+	pc := precheckContext{toolNames: toolNames, checkToolRefs: checkToolRefs, maxImagePixels: imageLimit}
 
 	for i, msg := range list {
 		if !msg.IsObject() {
@@ -57,7 +73,7 @@ func precheckAnthropicMessages(root gjson.Result) (string, bool) {
 			continue
 		}
 		for j, block := range content.Array() {
-			if text, ok := precheckContentBlock(block, fmt.Sprintf("messages.%d.content.%d", i, j), toolNames, checkToolRefs, 0); !ok {
+			if text, ok := precheckContentBlock(block, fmt.Sprintf("messages.%d.content.%d", i, j), pc, 0); !ok {
 				return text, false
 			}
 		}
@@ -136,7 +152,46 @@ func precheckToolNameSet(root gjson.Result) (map[string]struct{}, bool) {
 	return names, true
 }
 
-func precheckContentBlock(block gjson.Result, path string, toolNames map[string]struct{}, checkToolRefs bool, depth int) (string, bool) {
+// precheckContext 是一次 messages 检查共享的上下文。
+type precheckContext struct {
+	toolNames      map[string]struct{}
+	checkToolRefs  bool
+	maxImagePixels int
+}
+
+// countAnthropicImages 统计 messages 中的图片块数量（含 tool_result 内嵌图片）。
+func countAnthropicImages(list []gjson.Result) int {
+	var walk func(block gjson.Result, depth int) int
+	walk = func(block gjson.Result, depth int) int {
+		if !block.IsObject() || depth > 4 {
+			return 0
+		}
+		switch block.Get("type").String() {
+		case "image":
+			return 1
+		case "tool_result":
+			n := 0
+			if inner := block.Get("content"); inner.IsArray() {
+				for _, child := range inner.Array() {
+					n += walk(child, depth+1)
+				}
+			}
+			return n
+		}
+		return 0
+	}
+	total := 0
+	for _, msg := range list {
+		if content := msg.Get("content"); content.IsArray() {
+			for _, block := range content.Array() {
+				total += walk(block, 0)
+			}
+		}
+	}
+	return total
+}
+
+func precheckContentBlock(block gjson.Result, path string, pc precheckContext, depth int) (string, bool) {
 	if !block.IsObject() || depth > 4 {
 		return "", true
 	}
@@ -150,20 +205,20 @@ func precheckContentBlock(block gjson.Result, path string, toolNames map[string]
 			return path + ".tool_use.input: Input should be an object", false
 		}
 	case "tool_reference":
-		if checkToolRefs {
+		if pc.checkToolRefs {
 			name := block.Get("tool_name").String()
-			if _, ok := toolNames[name]; name != "" && !ok {
+			if _, ok := pc.toolNames[name]; name != "" && !ok {
 				return fmt.Sprintf("Tool reference '%s' not found in available tools", name), false
 			}
 		}
 	case "image":
-		if text, ok := precheckBase64Image(block.Get("source"), path); !ok {
+		if text, ok := precheckBase64Image(block.Get("source"), path, pc.maxImagePixels); !ok {
 			return text, false
 		}
 	case "tool_result":
 		if inner := block.Get("content"); inner.IsArray() {
 			for k, child := range inner.Array() {
-				if text, ok := precheckContentBlock(child, fmt.Sprintf("%s.content.%d", path, k), toolNames, checkToolRefs, depth+1); !ok {
+				if text, ok := precheckContentBlock(child, fmt.Sprintf("%s.content.%d", path, k), pc, depth+1); !ok {
 					return text, false
 				}
 			}
@@ -172,9 +227,9 @@ func precheckContentBlock(block gjson.Result, path string, toolNames map[string]
 	return "", true
 }
 
-// precheckBase64Image 校验 base64 图片：数据必须是合法 base64，宽高不得超过 8000 像素。
-// 只读取解码后的头部判断尺寸，无法识别的格式交给上游处理。
-func precheckBase64Image(source gjson.Result, path string) (string, bool) {
+// precheckBase64Image 校验 base64 图片：数据必须是合法 base64，解码后不超过 10 MB，
+// 宽高不超过 maxPixels。只读取解码后的头部判断尺寸，无法识别的格式交给上游处理。
+func precheckBase64Image(source gjson.Result, path string, maxPixels int) (string, bool) {
 	if !source.IsObject() || source.Get("type").String() != "base64" {
 		return "", true
 	}
@@ -187,12 +242,18 @@ func precheckBase64Image(source gjson.Result, path string) (string, bool) {
 	if _, err := io.Copy(header, decoder); err != nil {
 		return path + ".image.source.base64: invalid base64 data", false
 	}
+	if header.total > anthropicPrecheckMaxImageBytes {
+		return fmt.Sprintf("%s.image.source.base64: image exceeds 10 MB maximum: %d bytes > %d bytes", path, header.total, anthropicPrecheckMaxImageBytes), false
+	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(header.buf.Bytes()))
 	if err != nil {
 		return "", true
 	}
-	if cfg.Width > anthropicPrecheckMaxImagePixels || cfg.Height > anthropicPrecheckMaxImagePixels {
-		return fmt.Sprintf("%s.image.source.base64.data: At least one of the image dimensions exceed max allowed size: %d pixels", path, anthropicPrecheckMaxImagePixels), false
+	if cfg.Width > maxPixels || cfg.Height > maxPixels {
+		if maxPixels < anthropicPrecheckMaxImagePixels {
+			return fmt.Sprintf("%s.image.source.base64.data: At least one of the image dimensions exceed max allowed size for many-image requests: %d pixels", path, maxPixels), false
+		}
+		return fmt.Sprintf("%s.image.source.base64.data: At least one of the image dimensions exceed max allowed size: %d pixels", path, maxPixels), false
 	}
 	return "", true
 }
@@ -201,9 +262,11 @@ func precheckBase64Image(source gjson.Result, path string) (string, bool) {
 type cappedBuffer struct {
 	buf   bytes.Buffer
 	limit int
+	total int
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.total += len(p)
 	if remain := b.limit - b.buf.Len(); remain > 0 {
 		if len(p) <= remain {
 			_, _ = b.buf.Write(p)
