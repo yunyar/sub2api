@@ -15,26 +15,45 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// 上游以确定性 400 拒绝过的大请求（上下文超长、图片超限等）会被客户端原样重试多次。
-// 这里按「用户 + 请求体哈希」记住这些拒绝，在有效期内直接返回同样的错误，不再发往上游。
-// 只记录 anthropicRejectionMemoMinBody 以上的请求：这类错误只会出现在大请求上，
-// 小请求无需额外计算哈希。
+// 被上游以 400 拒绝的请求会被客户端原样重试多次。这里按「用户 + User-Agent + anthropic-beta
+// + 请求体哈希」记住所有上游 400，在有效期内直接返回同样的错误，不再发往上游。
+// 与账号状态有关的 400（额度、权限、账号被封等）换个账号或稍后可能成功，不记忆。
 const (
-	anthropicRejectionMemoMinBody    = 256 << 10
 	anthropicRejectionMemoTTL        = 15 * time.Minute
-	anthropicRejectionMemoMaxEntries = 20000
+	anthropicRejectionMemoMaxEntries = 50000
 )
 
-// anthropicDeterministicRejections 是与账号无关、只取决于请求内容的上游错误片段。
-var anthropicDeterministicRejections = []string{
-	"prompt is too long",
-	"image exceeds",
-	"image dimensions exceed",
-	"invalid base64",
-	"too many images",
-	"too many total text bytes",
-	"request_too_large",
-	"request exceeds the maximum allowed number of bytes",
+// anthropicAccountScopedRejections 是取决于上游账号状态、而非请求内容的 400 片段（小写）。
+var anthropicAccountScopedRejections = []string{
+	"third-party apps",
+	"extra usage",
+	"credit balance",
+	"billing",
+	"quota",
+	"rate limit",
+	"overloaded",
+	"organization",
+	"workspace",
+	"api key",
+	"x-api-key",
+	"permission",
+	"not have access",
+	"access denied",
+	"forbidden",
+	"disabled",
+	"suspended",
+	"account",
+	"temporarily",
+	"try again",
+	"retry",
+	"please check the request parameters",
+	"could not process image",
+	"timeout",
+	// thinking.display 是否放行由账号开关决定，换账号可能成功。
+	".display: input should be",
+	// 防蒸馏需要逐次统计上游的违规拒答，不能在本地重放。
+	"terms of service",
+	"reverse engineering",
 }
 
 // prompt is too long 只在上游给出的上限已是最大上下文（1M）时才记忆：
@@ -118,7 +137,15 @@ func isDeterministicAnthropicRejection(status int, message string) bool {
 	if status != http.StatusBadRequest && status != http.StatusRequestEntityTooLarge {
 		return false
 	}
+	if strings.TrimSpace(message) == "" {
+		return false
+	}
 	lower := strings.ToLower(message)
+	for _, frag := range anthropicAccountScopedRejections {
+		if strings.Contains(lower, frag) {
+			return false
+		}
+	}
 	if strings.Contains(lower, "prompt is too long") {
 		m := anthropicPromptTooLongMax.FindStringSubmatch(message)
 		if m == nil {
@@ -127,17 +154,12 @@ func isDeterministicAnthropicRejection(status int, message string) bool {
 		limit, err := strconv.Atoi(m[1])
 		return err == nil && limit >= anthropicPromptTooLongMemoMinLimit
 	}
-	for _, frag := range anthropicDeterministicRejections {
-		if strings.Contains(lower, frag) {
-			return true
-		}
-	}
-	return false
+	return true
 }
 
-// anthropicRejectionKeyFor 返回请求的记忆键；小请求、非 Claude 请求或关闭前置检查时返回 false。
+// anthropicRejectionKeyFor 返回请求的记忆键；非 Claude 请求或关闭前置检查时返回 false。
 func (h *GatewayHandler) anthropicRejectionKeyFor(c *gin.Context, apiKey *service.APIKey, reqModel, mappedModel string, body []byte) (anthropicRejectionKey, bool) {
-	if len(body) < anthropicRejectionMemoMinBody || apiKey == nil {
+	if len(body) == 0 || apiKey == nil {
 		return anthropicRejectionKey{}, false
 	}
 	if h.cfg != nil && h.cfg.Gateway.DisableAnthropicRequestPrecheck {
@@ -146,9 +168,11 @@ func (h *GatewayHandler) anthropicRejectionKeyFor(c *gin.Context, apiKey *servic
 	if effectiveAPIKeyPlatform(c, apiKey) != service.PlatformAnthropic || !isClaudePrecheckModel(reqModel, mappedModel) {
 		return anthropicRejectionKey{}, false
 	}
-	// anthropic-beta 会影响上下文长度等限制，一并计入哈希。
+	// anthropic-beta 影响上下文长度等限制，User-Agent 影响客户端版本校验，一并计入哈希。
 	hasher := sha256.New()
 	_, _ = hasher.Write([]byte(c.GetHeader("anthropic-beta")))
+	_, _ = hasher.Write([]byte{0})
+	_, _ = hasher.Write([]byte(c.GetHeader("User-Agent")))
 	_, _ = hasher.Write([]byte{0})
 	_, _ = hasher.Write(body)
 	key := anthropicRejectionKey{userID: apiKey.UserID}

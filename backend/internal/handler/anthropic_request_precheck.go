@@ -99,6 +99,10 @@ func anthropicRequestPrecheck(body []byte, anthropicBeta string) (string, bool) 
 		}
 	}
 
+	if msg, ok := precheckThinkingSampling(root); !ok {
+		return msg, false
+	}
+
 	if mcp := root.Get("mcp_servers"); mcp.IsArray() && len(mcp.Array()) > 0 {
 		if !strings.Contains(strings.ToLower(anthropicBeta), "mcp-client-") {
 			return "mcp_servers: this parameter requires anthropic-beta: mcp-client-2026-09-15 (or mcp-client-2025-11-20)", false
@@ -118,9 +122,22 @@ func anthropicRequestPrecheck(body []byte, anthropicBeta string) (string, bool) 
 	}
 
 	if tools := root.Get("tools"); tools.IsArray() {
-		for i, tool := range tools.Array() {
+		list := tools.Array()
+		for i, tool := range list {
 			if msg, ok := precheckAnthropicTool(tool, i); !ok {
 				return msg, false
+			}
+		}
+		if len(list) > 0 {
+			allDeferred := true
+			for _, tool := range list {
+				if tool.Get("defer_loading").Type != gjson.True {
+					allDeferred = false
+					break
+				}
+			}
+			if allDeferred {
+				return "At least one tool must have defer_loading=false. All tools cannot be deferred.", false
 			}
 		}
 	}
@@ -169,6 +186,33 @@ func precheckAnthropicTool(tool gjson.Result, index int) (string, bool) {
 		if bad != "" {
 			return fmt.Sprintf("tools.%d.custom.input_schema.properties: Property keys should match pattern '^[a-zA-Z0-9_.-]{1,64}$'", index), false
 		}
+	}
+	// strict 工具与结构化输出共用语法编译，schema 限制相同。
+	if tool.Get("strict").Type == gjson.True {
+		if msg, ok := walkStructuredSchema(schema, fmt.Sprintf("tools.%d.custom", index), 0); !ok {
+			return msg, false
+		}
+	}
+	return "", true
+}
+
+const anthropicThinkingCompatDoc = " Please consult our documentation at https://platform.claude.com/docs/en/build-with-claude/extended-thinking#feature-compatibility"
+
+// precheckThinkingSampling 检查开启思考（enabled / adaptive）时与之不兼容的采样参数。
+func precheckThinkingSampling(root gjson.Result) (string, bool) {
+	switch root.Get("thinking.type").String() {
+	case "enabled", "adaptive":
+	default:
+		return "", true
+	}
+	if topK := root.Get("top_k"); topK.Exists() && topK.Type != gjson.Null {
+		return "`top_k` must be unset when thinking is enabled or in adaptive mode." + anthropicThinkingCompatDoc, false
+	}
+	if temp := root.Get("temperature"); temp.Type == gjson.Number && temp.Float() != 1 {
+		return "`temperature` may only be set to 1 when thinking is enabled or in adaptive mode." + anthropicThinkingCompatDoc, false
+	}
+	if topP := root.Get("top_p"); topP.Type == gjson.Number && topP.Float() < 0.95 {
+		return "`top_p` must be greater than or equal to 0.95 or unset when thinking is enabled or in adaptive mode." + anthropicThinkingCompatDoc, false
 	}
 	return "", true
 }

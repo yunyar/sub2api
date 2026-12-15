@@ -237,6 +237,11 @@ func precheckBase64Image(source gjson.Result, path string, maxPixels int) (strin
 	if !source.IsObject() || source.Get("type").String() != "base64" {
 		return "", true
 	}
+	if mediaType := source.Get("media_type"); mediaType.Exists() {
+		if _, ok := anthropicPrecheckImageMediaTypes[mediaType.String()]; !ok || mediaType.Type != gjson.String {
+			return path + ".image.source.base64.media_type: Input should be 'image/jpeg', 'image/png', 'image/gif' or 'image/webp'", false
+		}
+	}
 	data := source.Get("data")
 	if data.Type != gjson.String {
 		return "", true
@@ -260,6 +265,10 @@ func precheckBase64Image(source gjson.Result, path string, maxPixels int) (strin
 		return fmt.Sprintf("%s.image.source.base64.data: At least one of the image dimensions exceed max allowed size: %d pixels", path, maxPixels), false
 	}
 	return "", true
+}
+
+var anthropicPrecheckImageMediaTypes = map[string]struct{}{
+	"image/jpeg": {}, "image/png": {}, "image/gif": {}, "image/webp": {},
 }
 
 // anthropicPrecheckPDFHeaderWindow 是 PDF 文件头 "%PDF-" 允许出现的最大偏移（PDF 规范允许前面有少量垃圾字节）。

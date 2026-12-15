@@ -65,8 +65,15 @@ func TestIsDeterministicAnthropicRejection(t *testing.T) {
 	require.False(t, isDeterministicAnthropicRejection(400, "prompt is too long: 250000 tokens > 200000 maximum"), "换 1M 账号可能成功")
 	require.True(t, isDeterministicAnthropicRejection(400, "messages.2.content.1.image.source.base64: image exceeds 10 MB maximum: 12477808 bytes > 10485760 bytes"))
 	require.True(t, isDeterministicAnthropicRejection(413, "request_too_large"))
-	require.False(t, isDeterministicAnthropicRejection(400, "thinking.adaptive.display: Input should be 'summarized', 'omitted'"))
+	require.False(t, isDeterministicAnthropicRejection(400, "thinking.adaptive.display: Input should be 'summarized', 'omitted'"), "按账号开关决定")
 	require.False(t, isDeterministicAnthropicRejection(500, "prompt is too long: 1072067 tokens > 1000000 maximum"))
+	require.True(t, isDeterministicAnthropicRejection(400, "Tool reference 'Monitor' not found in available tools"))
+	require.True(t, isDeterministicAnthropicRejection(400, "messages.137: The final block in an assistant message cannot be `thinking`."))
+	require.True(t, isDeterministicAnthropicRejection(400, "tools.2.custom.input_schema: input_schema does not support oneOf, allOf, or anyOf at the top level [HTTP 400 upstream_request_error]"))
+	require.False(t, isDeterministicAnthropicRejection(400, "Third-party apps now draw from extra usage, not plan limits. Ask your workspace admin to add more and keep going."))
+	require.False(t, isDeterministicAnthropicRejection(400, "This request was blocked as it seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs"))
+	require.False(t, isDeterministicAnthropicRejection(400, "The request could not be processed. Please check the request parameters."))
+	require.False(t, isDeterministicAnthropicRejection(400, ""))
 }
 
 func TestAnthropicRejectionMemoReplaysIdenticalRequests(t *testing.T) {
@@ -78,7 +85,7 @@ func TestAnthropicRejectionMemoReplaysIdenticalRequests(t *testing.T) {
 
 	h := &GatewayHandler{cfg: &config.Config{}}
 	apiKey := &service.APIKey{UserID: 384, Group: &service.Group{Platform: service.PlatformAnthropic}}
-	body := []byte(`{"model":"claude-opus-5-5","messages":[{"role":"user","content":"` + strings.Repeat("x", anthropicRejectionMemoMinBody) + `"}]}`)
+	body := []byte(`{"model":"claude-opus-5-5","messages":[{"role":"user","content":"` + strings.Repeat("x", 100) + `"}]}`)
 	newCtx := func(beta string) (*gin.Context, *httptest.ResponseRecorder) {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
@@ -89,11 +96,9 @@ func TestAnthropicRejectionMemoReplaysIdenticalRequests(t *testing.T) {
 		return c, rec
 	}
 
-	// 小请求、非 Claude 模型不参与
+	// 非 Claude 模型不参与
 	c, _ := newCtx("")
-	_, ok := h.anthropicRejectionKeyFor(c, apiKey, "claude-opus-5-5", "", []byte(`{"model":"claude-opus-5-5"}`))
-	require.False(t, ok)
-	_, ok = h.anthropicRejectionKeyFor(c, apiKey, "deepseek-v4", "", body)
+	_, ok := h.anthropicRejectionKeyFor(c, apiKey, "deepseek-v4", "", body)
 	require.False(t, ok)
 
 	// 第一次：上游拒绝并被记住
@@ -119,6 +124,12 @@ func TestAnthropicRejectionMemoReplaysIdenticalRequests(t *testing.T) {
 	c, _ = newCtx("context-1m-2025-08-07")
 	beta, _ := h.anthropicRejectionKeyFor(c, apiKey, "claude-opus-5-5", "", body)
 	require.False(t, h.replayAnthropicRejection(c, beta))
+
+	// 不同客户端版本（User-Agent）不受影响
+	c, _ = newCtx("")
+	c.Request.Header.Set("User-Agent", "claude-cli/9.9.9")
+	ua, _ := h.anthropicRejectionKeyFor(c, apiKey, "claude-opus-5-5", "", body)
+	require.False(t, h.replayAnthropicRejection(c, ua))
 
 	// 过期后重新放行
 	now = now.Add(anthropicRejectionMemoTTL + time.Second)
@@ -161,9 +172,7 @@ func TestAnthropicPrecheckPDFDocuments(t *testing.T) {
 
 func TestAnthropicSchemaRejectionMemo(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	orig := anthropicSchemaRejections
-	anthropicSchemaRejections = newAnthropicRejectionMemo(anthropicSchemaRejectionTTL)
-	t.Cleanup(func() { anthropicSchemaRejections = orig })
+	resetAnthropicRejectionMemosForTest(t)
 
 	h := &GatewayHandler{cfg: &config.Config{}}
 	group := &service.Group{Platform: service.PlatformAnthropic}
@@ -208,4 +217,40 @@ func TestAnthropicSchemaRejectionMemo(t *testing.T) {
 	require.True(t, isAnthropicSchemaRejection(400, "Schema is too complex."))
 	require.True(t, isAnthropicSchemaRejection(400, "Schemas contains too many optional parameters (31), which would make grammar compilation inefficient."))
 	require.False(t, isAnthropicSchemaRejection(400, "prompt is too long: 1072067 tokens > 1000000 maximum"))
+}
+
+func TestAnthropicPrecheckThinkingSamplingAndTools(t *testing.T) {
+	cases := []struct{ body, want string }{
+		{`{"model":"claude-opus-5-5","thinking":{"type":"adaptive"},"temperature":0.7,"messages":[]}`, "`temperature` may only be set to 1 when thinking is enabled or in adaptive mode."},
+		{`{"model":"claude-opus-4-6","thinking":{"type":"enabled","budget_tokens":2000},"top_k":5,"messages":[]}`, "`top_k` must be unset when thinking is enabled or in adaptive mode."},
+		{`{"model":"claude-opus-4-6","thinking":{"type":"enabled","budget_tokens":2000},"top_p":0.5,"messages":[]}`, "`top_p` must be greater than or equal to 0.95"},
+		{`{"model":"claude-opus-5-5","tools":[{"name":"a","defer_loading":true,"input_schema":{"type":"object"}}],"messages":[]}`, "At least one tool must have defer_loading=false. All tools cannot be deferred."},
+		{`{"model":"claude-opus-5-5","tools":[{"name":"a","strict":true,"input_schema":{"type":"object","properties":{}}}],"messages":[]}`, "tools.0.custom: For 'object' type, 'additionalProperties' must be explicitly set to false"},
+		{`{"model":"claude-opus-5-5","messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/bmp","data":"` + smallPNGBase64 + `"}}]}]}`, "messages.0.content.0.image.source.base64.media_type: Input should be 'image/jpeg', 'image/png', 'image/gif' or 'image/webp'"},
+	}
+	for _, tc := range cases {
+		msg, ok := anthropicRequestPrecheck([]byte(tc.body), "")
+		require.False(t, ok, tc.body)
+		require.Contains(t, msg, tc.want, tc.body)
+	}
+	allowed := []string{
+		`{"model":"claude-opus-4-8","thinking":{"type":"enabled","budget_tokens":2000},"temperature":1,"top_p":0.95,"messages":[]}`,
+		`{"model":"claude-opus-4-6","temperature":0.2,"top_k":5,"messages":[]}`,
+		`{"model":"claude-opus-5-5","tools":[{"name":"a","defer_loading":true,"input_schema":{"type":"object"}},{"name":"b","input_schema":{"type":"object"}}],"messages":[]}`,
+		`{"model":"claude-opus-5-5","tools":[{"name":"a","strict":true,"input_schema":{"type":"object","properties":{},"additionalProperties":false}}],"messages":[]}`,
+		`{"model":"claude-opus-5-5","tools":[{"name":"a","input_schema":{"type":"object","properties":{}}}],"messages":[]}`,
+	}
+	for _, body := range allowed {
+		_, ok := anthropicRequestPrecheck([]byte(body), "")
+		require.True(t, ok, body)
+	}
+}
+
+// resetAnthropicRejectionMemosForTest 为单个测试换上空的拒绝记忆，结束后恢复。
+func resetAnthropicRejectionMemosForTest(t *testing.T) {
+	t.Helper()
+	origReq, origSchema := anthropicRejections, anthropicSchemaRejections
+	anthropicRejections = newAnthropicRejectionMemo(anthropicRejectionMemoTTL)
+	anthropicSchemaRejections = newAnthropicRejectionMemo(anthropicSchemaRejectionTTL)
+	t.Cleanup(func() { anthropicRejections, anthropicSchemaRejections = origReq, origSchema })
 }

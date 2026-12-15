@@ -321,6 +321,8 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				)
 				billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 				t.Cleanup(billingCache.Stop)
+				// 每个子用例用同一请求体，上一用例的上游 400 会被重试记忆拦下，这里清空。
+				resetAnthropicRejectionMemosForTest(t)
 				h := &GatewayHandler{
 					gatewayService: gw, billingCacheService: billingCache, cfg: cfg, maxAccountSwitches: 1,
 					concurrencyHelper: NewConcurrencyHelper(service.NewConcurrencyService(&fakeConcurrencyCache{}), SSEPingFormatClaude, 0),
