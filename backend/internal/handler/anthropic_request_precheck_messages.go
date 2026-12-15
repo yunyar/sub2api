@@ -215,6 +215,10 @@ func precheckContentBlock(block gjson.Result, path string, pc precheckContext, d
 		if text, ok := precheckBase64Image(block.Get("source"), path, pc.maxImagePixels); !ok {
 			return text, false
 		}
+	case "document":
+		if text, ok := precheckBase64Document(block.Get("source"), path); !ok {
+			return text, false
+		}
 	case "tool_result":
 		if inner := block.Get("content"); inner.IsArray() {
 			for k, child := range inner.Array() {
@@ -254,6 +258,33 @@ func precheckBase64Image(source gjson.Result, path string, maxPixels int) (strin
 			return fmt.Sprintf("%s.image.source.base64.data: At least one of the image dimensions exceed max allowed size for many-image requests: %d pixels", path, maxPixels), false
 		}
 		return fmt.Sprintf("%s.image.source.base64.data: At least one of the image dimensions exceed max allowed size: %d pixels", path, maxPixels), false
+	}
+	return "", true
+}
+
+// anthropicPrecheckPDFHeaderWindow 是 PDF 文件头 "%PDF-" 允许出现的最大偏移（PDF 规范允许前面有少量垃圾字节）。
+const anthropicPrecheckPDFHeaderWindow = 1024
+
+// precheckBase64Document 校验 base64 文档：上游只接受 application/pdf，数据必须是合法 base64
+// 且以 PDF 文件头开始。其他来源（text / content / url / file）交给上游处理。
+func precheckBase64Document(source gjson.Result, path string) (string, bool) {
+	if !source.IsObject() || source.Get("type").String() != "base64" {
+		return "", true
+	}
+	if mediaType := source.Get("media_type"); mediaType.Type == gjson.String && mediaType.String() != "application/pdf" {
+		return path + ".document.source.base64.media_type: Input should be 'application/pdf'", false
+	}
+	data := source.Get("data")
+	if data.Type != gjson.String {
+		return "", true
+	}
+	invalid := path + ".pdf.source.base64.data: The PDF specified was not valid."
+	header := &cappedBuffer{limit: anthropicPrecheckPDFHeaderWindow}
+	if _, err := io.Copy(header, base64.NewDecoder(base64.StdEncoding, strings.NewReader(data.String()))); err != nil {
+		return invalid, false
+	}
+	if !bytes.Contains(header.buf.Bytes(), []byte("%PDF-")) {
+		return invalid, false
 	}
 	return "", true
 }

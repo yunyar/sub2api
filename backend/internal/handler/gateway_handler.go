@@ -245,6 +245,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		}
 		defer rememberAnthropicRejection(c, memoKey)
 	}
+	if schemaKey, ok := h.anthropicSchemaKeyFor(c, apiKey, reqModel, channelMapping.MappedModel, body); ok {
+		if h.replayAnthropicSchemaRejection(c, schemaKey) {
+			return
+		}
+		defer rememberAnthropicSchemaRejection(c, schemaKey)
+	}
 
 	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolAnthropicMessages, reqModel, body); decision != nil && !decision.AllowNextStage {
 		h.anthropicSecurityAuditError(c, decision)

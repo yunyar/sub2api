@@ -133,3 +133,79 @@ func TestAnthropicRejectionMemoReplaysIdenticalRequests(t *testing.T) {
 	c, _ = newCtx("")
 	require.False(t, h.replayAnthropicRejection(c, key))
 }
+
+func TestAnthropicPrecheckPDFDocuments(t *testing.T) {
+	pdf := base64.StdEncoding.EncodeToString([]byte("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF"))
+	doc := func(mediaType, data string) string {
+		return `{"model":"claude-opus-5-5","messages":[{"role":"user","content":[{"type":"text","text":"read"},{"type":"document","source":{"type":"base64","media_type":"` + mediaType + `","data":"` + data + `"}}]}]}`
+	}
+	_, ok := anthropicRequestPrecheck([]byte(doc("application/pdf", pdf)), "")
+	require.True(t, ok)
+
+	msg, ok := anthropicRequestPrecheck([]byte(doc("application/pdf", base64.StdEncoding.EncodeToString([]byte("<html>not a pdf</html>")))), "")
+	require.False(t, ok)
+	require.Equal(t, "messages.0.content.1.pdf.source.base64.data: The PDF specified was not valid.", msg)
+
+	msg, ok = anthropicRequestPrecheck([]byte(doc("application/pdf", "data:application/pdf;base64,"+pdf)), "")
+	require.False(t, ok)
+	require.Contains(t, msg, "The PDF specified was not valid.")
+
+	msg, ok = anthropicRequestPrecheck([]byte(doc("text/plain", pdf)), "")
+	require.False(t, ok)
+	require.Equal(t, "messages.0.content.1.document.source.base64.media_type: Input should be 'application/pdf'", msg)
+
+	// 纯文本 / URL 文档不检查
+	_, ok = anthropicRequestPrecheck([]byte(`{"model":"claude-opus-5-5","messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain","data":"hello"}}]}]}`), "")
+	require.True(t, ok)
+}
+
+func TestAnthropicSchemaRejectionMemo(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	orig := anthropicSchemaRejections
+	anthropicSchemaRejections = newAnthropicRejectionMemo(anthropicSchemaRejectionTTL)
+	t.Cleanup(func() { anthropicSchemaRejections = orig })
+
+	h := &GatewayHandler{cfg: &config.Config{}}
+	group := &service.Group{Platform: service.PlatformAnthropic}
+	newCtx := func() (*gin.Context, *httptest.ResponseRecorder) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		return c, rec
+	}
+	schema := `"output_config":{"format":{"type":"json_schema","schema":{"type":"object","properties":{"a":{"type":"string"}},"additionalProperties":false}}}`
+	bodyA := []byte(`{"model":"claude-haiku-5-5",` + schema + `,"messages":[{"role":"user","content":"one"}]}`)
+	bodyB := []byte(`{"model":"claude-haiku-5-5",` + schema + `,"messages":[{"role":"user","content":"two"}]}`)
+
+	// 无严格工具、无结构化输出：不参与
+	c, _ := newCtx()
+	_, ok := h.anthropicSchemaKeyFor(c, &service.APIKey{UserID: 1, Group: group}, "claude-haiku-5-5", "", []byte(`{"tools":[{"name":"a","input_schema":{"type":"object"}}],"messages":[]}`))
+	require.False(t, ok)
+
+	c, _ = newCtx()
+	key, ok := h.anthropicSchemaKeyFor(c, &service.APIKey{UserID: 384, Group: group}, "claude-haiku-5-5", "", bodyA)
+	require.True(t, ok)
+	require.False(t, h.replayAnthropicSchemaRejection(c, key))
+	c.Status(http.StatusBadRequest)
+	service.SetOpsUpstreamError(c, http.StatusBadRequest, "The compiled grammar is too large, which would cause performance issues. Simplify your tool schemas or reduce the number of strict tools.", "")
+	rememberAnthropicSchemaRejection(c, key)
+
+	// 同一 schema、不同消息、不同用户都直接拦截
+	c, rec := newCtx()
+	keyB, ok := h.anthropicSchemaKeyFor(c, &service.APIKey{UserID: 7, Group: group}, "claude-haiku-5-5", "", bodyB)
+	require.True(t, ok)
+	require.True(t, h.replayAnthropicSchemaRejection(c, keyB))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), "compiled grammar is too large")
+
+	// 严格工具同样计入
+	strict := []byte(`{"tools":[{"name":"a","strict":true,"input_schema":{"type":"object"}}],"messages":[]}`)
+	c, _ = newCtx()
+	strictKey, ok := h.anthropicSchemaKeyFor(c, &service.APIKey{UserID: 1, Group: group}, "claude-haiku-5-5", "", strict)
+	require.True(t, ok)
+	require.NotEqual(t, key, strictKey)
+
+	require.True(t, isAnthropicSchemaRejection(400, "Schema is too complex."))
+	require.True(t, isAnthropicSchemaRejection(400, "Schemas contains too many optional parameters (31), which would make grammar compilation inefficient."))
+	require.False(t, isAnthropicSchemaRejection(400, "prompt is too long: 1072067 tokens > 1000000 maximum"))
+}
