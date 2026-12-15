@@ -387,6 +387,8 @@ type AntiDistillCheckInput struct {
 	Model      string
 	UserAgent  string
 	Body       []byte
+	// DeviceID 是 Claude 客户端 metadata.user_id 中的终端标识（无则为空），Check 内部填充。
+	DeviceID string
 
 	riskScore int // 风险打分记录专用：写入 highest_score
 }
@@ -411,13 +413,16 @@ type antiDistillRequestState struct {
 }
 
 type antiDistillRuntime struct {
-	cfg      *AntiDistillConfig
-	custom   []antiDistillPattern
-	exempt   map[int64]struct{}
-	loadedAt time.Time
+	cfg       *AntiDistillConfig
+	custom    []antiDistillPattern
+	exempt    map[int64]struct{}
+	terminals map[string][]AntiDistillTerminalBlock
+	loadedAt  time.Time
 }
 
 type AntiDistillService struct {
+	antiDistillTerminalState
+
 	settingRepo          SettingRepository
 	store                AntiDistillStore
 	logRepo              ContentModerationRepository
@@ -531,7 +536,7 @@ func (s *AntiDistillService) loadRuntime(ctx context.Context, force bool) (*anti
 	if rt := s.runtime.Load(); rt != nil && !force && s.now().Sub(rt.loadedAt) < antiDistillConfigTTL {
 		return rt, nil
 	}
-	values, err := s.settingRepo.GetMultiple(ctx, []string{SettingKeyAntiDistillConfig, SettingKeyCyberPolicyUserAllowlist})
+	values, err := s.settingRepo.GetMultiple(ctx, []string{SettingKeyAntiDistillConfig, SettingKeyCyberPolicyUserAllowlist, SettingKeyAntiDistillTerminalBlocklist})
 	if err != nil {
 		if rt := s.runtime.Load(); rt != nil {
 			return rt, nil // 读取失败时沿用上一份配置，不阻塞网关
@@ -558,7 +563,12 @@ func (s *AntiDistillService) loadRuntime(ctx context.Context, force bool) (*anti
 	for _, id := range cfg.ExemptUserIDs {
 		exempt[id] = struct{}{}
 	}
-	rt := &antiDistillRuntime{cfg: cfg, custom: custom, exempt: exempt, loadedAt: s.now()}
+	terminals, err := parseAntiDistillTerminalBlocklist(values[SettingKeyAntiDistillTerminalBlocklist])
+	if err != nil {
+		slog.Warn("anti_distill.terminal_blocklist_invalid", "error", err)
+		terminals = nil
+	}
+	rt := &antiDistillRuntime{cfg: cfg, custom: custom, exempt: exempt, terminals: indexAntiDistillTerminals(terminals), loadedAt: s.now()}
 	s.runtime.Store(rt)
 	return rt, nil
 }
@@ -572,7 +582,17 @@ func (s *AntiDistillService) Check(ctx context.Context, c *gin.Context, input An
 		return nil
 	}
 	rt, err := s.loadRuntime(ctx, false)
-	if err != nil || rt == nil || !rt.cfg.appliesTo(input.Platform, input.GroupID) {
+	if err != nil || rt == nil {
+		return nil
+	}
+	if input.DeviceID == "" && input.Protocol == ContentModerationProtocolAnthropicMessages {
+		input.DeviceID = ExtractAntiDistillDeviceID(input.Body)
+	}
+	// ⓪ 终端黑名单：管理员手动封禁的终端，不受防蒸馏开关与分组范围影响。
+	if decision := s.checkTerminalBlock(rt, input); decision != nil {
+		return decision
+	}
+	if !rt.cfg.appliesTo(input.Platform, input.GroupID) {
 		return nil
 	}
 	cfg := rt.cfg
@@ -778,7 +798,16 @@ func (s *AntiDistillService) newLog(input AntiDistillCheckInput, action, rule st
 		HighestScore: score, MatchedKeyword: trimAntiDistillRunes(rule, 120), CategoryScores: map[string]float64{AntiDistillCategory: score},
 		ThresholdSnapshot: map[string]float64{}, InputExcerpt: redactContentModerationSecrets(excerpt),
 		Error: trimAntiDistillRunes(redactAntiDistillDetail(detail), 2000), CreatedAt: s.now(),
+		EngineMeta: antiDistillEngineMeta(input.DeviceID),
 	}
+}
+
+// antiDistillEngineMeta 在防蒸馏记录上保存终端 device_id，便于按终端追查与封禁。
+func antiDistillEngineMeta(deviceID string) *ContentModerationEngineMeta {
+	if deviceID == "" {
+		return nil
+	}
+	return &ContentModerationEngineMeta{Engine: antiDistillLogMode, DeviceID: deviceID}
 }
 
 // escalate 按窗口积分与暂停次数决定处置等级：扣款 > 暂停 > 邮件提醒，各档可单独关闭。

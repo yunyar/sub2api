@@ -71,3 +71,48 @@ func (h *AntiDistillHandler) DeleteFingerprint(c *gin.Context) {
 	}
 	response.Success(c, gin.H{"deleted": deleted})
 }
+
+// ListTerminals 返回终端黑名单。
+func (h *AntiDistillHandler) ListTerminals(c *gin.Context) {
+	items, err := h.service.ListTerminalBlocks(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"items": items})
+}
+
+// AddTerminal 新增（或更新备注）一条终端黑名单。
+func (h *AntiDistillHandler) AddTerminal(c *gin.Context) {
+	var req service.AntiDistillTerminalBlock
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	item, err := h.service.AddTerminalBlock(c.Request.Context(), req)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, item)
+}
+
+type antiDistillTerminalDeleteRequest struct {
+	DeviceID string `json:"device_id"`
+	UserID   int64  `json:"user_id"`
+}
+
+// RemoveTerminal 删除一条终端黑名单。
+func (h *AntiDistillHandler) RemoveTerminal(c *gin.Context) {
+	var req antiDistillTerminalDeleteRequest
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.DeviceID) == "" {
+		response.BadRequest(c, "device_id is required")
+		return
+	}
+	removed, err := h.service.RemoveTerminalBlock(c.Request.Context(), req.DeviceID, req.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"removed": removed})
+}

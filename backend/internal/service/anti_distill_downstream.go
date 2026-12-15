@@ -26,6 +26,8 @@ type AntiDistillRiskRequest struct {
 	Features   []string  `json:"features"`
 	Reason     string    `json:"reason"`
 	Excerpt    string    `json:"excerpt"`
+	// DeviceID 是 Claude 客户端的终端标识（同一台电脑不变），可用于定位具体终端。
+	DeviceID string `json:"device_id,omitempty"`
 }
 
 type AntiDistillRiskRequestQuery struct {
@@ -49,6 +51,7 @@ var (
 		AntiDistillRulePromptCustom:    "命中自定义规则",
 		AntiDistillRuleFingerprint:     "重放上游已判定违规的提示词",
 		AntiDistillRuleUpstreamRefusal: "Anthropic 判定为逆向工程/复制模型输出",
+		AntiDistillRuleTerminal:        "终端已被列入黑名单",
 	}
 	antiDistillFeatureReasons = map[string]string{
 		"template_reuse": "同一模板批量提问",
@@ -67,6 +70,9 @@ func toAntiDistillRiskRequest(l ContentModerationLog) AntiDistillRiskRequest {
 	r := AntiDistillRiskRequest{
 		RequestID: l.RequestID, CreatedAt: l.CreatedAt, Model: l.Model, APIKeyName: l.APIKeyName, GroupName: l.GroupName,
 		Endpoint: l.Endpoint, Action: l.Action, Rule: l.MatchedKeyword, Excerpt: l.InputExcerpt, Features: []string{},
+	}
+	if l.EngineMeta != nil {
+		r.DeviceID = l.EngineMeta.DeviceID
 	}
 	switch {
 	case l.Action == AntiDistillActionUpstreamRefusal:

@@ -33,6 +33,22 @@
         <p v-if="view.fingerprint" class="mt-2 break-all font-mono text-xs text-red-600 dark:text-red-300">{{ t('admin.antiDistill.detail.fingerprint') }}: {{ view.fingerprint }}</p>
       </div>
 
+      <div class="rounded-lg border border-gray-100 bg-gray-50 p-4 dark:border-dark-700 dark:bg-dark-800/70" data-test="anti-distill-terminal">
+        <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.detail.deviceId') }}</p>
+        <template v-if="view.deviceId">
+          <p class="mt-1 break-all font-mono text-sm text-gray-900 dark:text-white" data-test="anti-distill-device-id">{{ view.deviceId }}</p>
+          <div v-if="row.action !== 'distill_terminal_block'" class="mt-3 flex flex-wrap gap-2">
+            <button v-if="row.user_id" type="button" class="btn btn-secondary btn-sm" :disabled="blocking" data-test="block-terminal-user" @click="blockTerminal(row.user_id)">
+              {{ t('admin.antiDistill.detail.blockTerminalUser') }}
+            </button>
+            <button type="button" class="btn btn-danger btn-sm" :disabled="blocking" data-test="block-terminal-all" @click="blockTerminal(0)">
+              {{ t('admin.antiDistill.detail.blockTerminalAll') }}
+            </button>
+          </div>
+        </template>
+        <p v-else class="mt-1 text-xs text-gray-400">{{ t('admin.antiDistill.detail.noDeviceId') }}</p>
+      </div>
+
       <div class="rounded-xl border border-gray-100 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-800">
         <p class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.antiDistill.table.excerpt') }}</p>
         <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ row.endpoint || '-' }} · {{ row.group_name || '-' }} / {{ row.model || '-' }}</p>
@@ -53,16 +69,36 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import { adminAPI } from '@/api/admin'
+import { useAppStore } from '@/stores/app'
+import { extractApiErrorMessage } from '@/utils/apiError'
 import type { ContentModerationLog } from '@/api/admin/riskControl'
 import { formatDateTime as formatDateTimeValue } from '@/utils/format'
 import { antiDistillToneClass, describeAntiDistillLog } from '@/utils/antiDistillLog'
 
 const props = defineProps<{ row: ContentModerationLog | null }>()
-const emit = defineEmits<{ (e: 'close'): void }>()
+const emit = defineEmits<{ (e: 'close'): void; (e: 'terminal-blocked'): void }>()
 const { t } = useI18n()
+const appStore = useAppStore()
+const blocking = ref(false)
 
 const view = computed(() => (props.row ? describeAntiDistillLog(props.row, t) : null))
+
+async function blockTerminal(userID: number) {
+  const deviceID = view.value?.deviceId
+  if (!deviceID || blocking.value) return
+  blocking.value = true
+  try {
+    await adminAPI.antiDistill.addTerminal({ device_id: deviceID, user_id: userID, note: props.row?.request_id || '' })
+    appStore.showSuccess(t('admin.antiDistill.detail.terminalBlocked'))
+    emit('terminal-blocked')
+  } catch (err: unknown) {
+    appStore.showError(extractApiErrorMessage(err, t('admin.antiDistill.terminals.failed')))
+  } finally {
+    blocking.value = false
+  }
+}
 </script>

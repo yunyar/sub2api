@@ -110,6 +110,30 @@ export async function deleteFingerprint(fingerprint: string): Promise<{ deleted:
   return data
 }
 
-const antiDistillAPI = { getStatus, updateConfig, releaseUser, deleteFingerprint }
+export interface AntiDistillTerminalBlock {
+  device_id: string
+  user_id: number
+  note?: string
+  created_at?: string
+}
+
+export async function listTerminals(): Promise<AntiDistillTerminalBlock[]> {
+  const { data } = await apiClient.get<{ items: AntiDistillTerminalBlock[] }>(`${basePath}/terminals`)
+  return data.items || []
+}
+
+export async function addTerminal(entry: Pick<AntiDistillTerminalBlock, 'device_id' | 'user_id' | 'note'>): Promise<AntiDistillTerminalBlock> {
+  const { data } = await apiClient.post<AntiDistillTerminalBlock>(`${basePath}/terminals`, entry)
+  return data
+}
+
+export async function removeTerminal(deviceID: string, userID: number): Promise<{ removed: boolean }> {
+  const { data } = await apiClient.delete<{ removed: boolean }>(`${basePath}/terminals`, {
+    data: { device_id: deviceID, user_id: userID },
+  })
+  return data
+}
+
+const antiDistillAPI = { getStatus, updateConfig, releaseUser, deleteFingerprint, listTerminals, addTerminal, removeTerminal }
 
 export default antiDistillAPI

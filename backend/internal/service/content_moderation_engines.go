@@ -41,6 +41,8 @@ type ContentModerationEngineMeta struct {
 	Model         string `json:"model"`
 	RulesVersion  string `json:"rules_version"`
 	SkippedImages int    `json:"skipped_images"`
+	// DeviceID 仅用于防蒸馏记录：Claude 客户端终端标识。
+	DeviceID string `json:"device_id,omitempty"`
 }
 
 func moderationEngine(engine string) string {

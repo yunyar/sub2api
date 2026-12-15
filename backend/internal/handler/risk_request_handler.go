@@ -76,7 +76,7 @@ func (h *RiskRequestHandler) writeCSV(c *gin.Context, q service.AntiDistillRiskR
 	c.Header("Content-Disposition", `attachment; filename="risk-requests.csv"`)
 	_, _ = c.Writer.Write([]byte("\xEF\xBB\xBF")) // BOM，Excel 打开不乱码
 	w := csv.NewWriter(c.Writer)
-	_ = w.Write([]string{"time", "request_id", "kind", "score", "reason", "model", "api_key", "group", "excerpt"})
+	_ = w.Write([]string{"time", "request_id", "kind", "score", "reason", "model", "api_key", "group", "device_id", "excerpt"})
 	q.Page, q.PageSize = 1, 500
 	rows := 0
 	for rows < riskRequestCSVMaxRows {
@@ -85,7 +85,7 @@ func (h *RiskRequestHandler) writeCSV(c *gin.Context, q service.AntiDistillRiskR
 			break
 		}
 		for _, it := range items {
-			_ = w.Write([]string{it.CreatedAt.Format(time.RFC3339), it.RequestID, it.Kind, strconv.Itoa(it.Score), it.Reason, it.Model, it.APIKeyName, it.GroupName, it.Excerpt})
+			_ = w.Write([]string{it.CreatedAt.Format(time.RFC3339), it.RequestID, it.Kind, strconv.Itoa(it.Score), it.Reason, it.Model, it.APIKeyName, it.GroupName, it.DeviceID, it.Excerpt})
 			rows++
 		}
 		if page == nil || q.Page >= page.Pages {

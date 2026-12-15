@@ -14,6 +14,7 @@ export default {
   reason: 'Reason',
   key: 'Key / model',
   excerpt: 'Input excerpt',
+  device: 'Device',
   empty: 'No risk requests',
   loadFailed: 'Failed to load',
   kinds: {

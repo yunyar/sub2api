@@ -113,4 +113,22 @@ describe('antiDistillLog', () => {
     expect(warn.tone).toBe('warn')
     expect(warn.reason).toContain('"hours":"24"')
   })
+
+  it('describes terminal blocklist hits with device and scope', () => {
+    const device = 'a'.repeat(64)
+    const view = describeAntiDistillLog(
+      row({ action: 'distill_terminal_block', matched_keyword: 'terminal_blocklist', error: `device=${device} scope=user:384`, engine_meta: { engine: 'anti_distill', device_id: device } as never }),
+      t
+    )
+    expect(view.tone).toBe('block')
+    expect(view.label).toBe('admin.antiDistill.actions.terminalBlock')
+    expect(view.deviceId).toBe(device)
+    expect(view.reason).toContain('"device":"aaaaaaaaaaaa"')
+    expect(view.reason).toContain('admin.antiDistill.terminals.scopeUser{\\"id\\":\\"384\\"}')
+    expect(view.ruleLabel).toBe('admin.antiDistill.rules.terminal')
+
+    const site = describeAntiDistillLog(row({ action: 'distill_terminal_block', error: `device=${device} scope=all` }), t)
+    expect(site.deviceId).toBe(device)
+    expect(site.reason).toContain('admin.antiDistill.terminals.scopeAll')
+  })
 })

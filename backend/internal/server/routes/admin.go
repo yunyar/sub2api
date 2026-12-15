@@ -212,6 +212,9 @@ func registerContentModerationRoutes(admin *gin.RouterGroup, h *handler.Handlers
 			distill.PUT("/config", h.Admin.AntiDistill.UpdateConfig)
 			distill.POST("/users/:user_id/release", h.Admin.AntiDistill.ReleaseUser)
 			distill.DELETE("/fingerprints", h.Admin.AntiDistill.DeleteFingerprint)
+			distill.GET("/terminals", h.Admin.AntiDistill.ListTerminals)
+			distill.POST("/terminals", h.Admin.AntiDistill.AddTerminal)
+			distill.DELETE("/terminals", h.Admin.AntiDistill.RemoveTerminal)
 		}
 	}
 	if h.Admin.RequestContent != nil {

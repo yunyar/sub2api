@@ -7,6 +7,7 @@ export interface ModerationEngineMeta {
   model: string
   rules_version: string
   skipped_images: number
+  device_id?: string
 }
 export type KeywordBlockingMode = 'keyword_only' | 'keyword_and_api' | 'api_only'
 export type ContentModerationModelFilterType = 'all' | 'include' | 'exclude'

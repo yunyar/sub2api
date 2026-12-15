@@ -235,6 +235,8 @@
         </div>
       </section>
 
+      <AntiDistillTerminalBlocklist ref="terminalList" />
+
       <!-- 审核记录 -->
       <section class="card overflow-hidden">
         <div class="flex flex-col gap-2 p-5 sm:flex-row sm:items-center sm:justify-between">
@@ -293,7 +295,7 @@
       </section>
     </div>
 
-    <AntiDistillRecordDialog :row="detailRow" @close="detailRow = null" />
+    <AntiDistillRecordDialog :row="detailRow" @close="detailRow = null" @terminal-blocked="terminalList?.reload()" />
   </AppLayout>
 </template>
 
@@ -306,6 +308,7 @@ import Select from '@/components/common/Select.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import AntiDistillRecordDialog from './AntiDistillRecordDialog.vue'
+import AntiDistillTerminalBlocklist from './AntiDistillTerminalBlocklist.vue'
 import { adminAPI } from '@/api/admin'
 import type { AntiDistillStatus } from '@/api/admin/antiDistill'
 import type { ContentModerationLog } from '@/api/admin/riskControl'
@@ -346,6 +349,7 @@ const saving = ref(false)
 const releasing = ref<number | null>(null)
 const fingerprintInput = ref('')
 const deletingFingerprint = ref(false)
+const terminalList = ref<InstanceType<typeof AntiDistillTerminalBlocklist> | null>(null)
 const records = ref<ContentModerationLog[]>([])
 const recordsLoading = ref(false)
 const recordsPage = ref(1)

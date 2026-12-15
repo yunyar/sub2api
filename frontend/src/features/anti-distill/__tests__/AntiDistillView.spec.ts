@@ -4,7 +4,10 @@ import AntiDistillView from '../AntiDistillView.vue'
 import type { AntiDistillConfig } from '@/api/admin/antiDistill'
 import type { ContentModerationLog } from '@/api/admin/riskControl'
 
-const { getStatus, updateConfig, releaseUser, deleteFingerprint, listLogs, showError, showSuccess } = vi.hoisted(() => ({
+const { getStatus, updateConfig, releaseUser, deleteFingerprint, listTerminals, addTerminal, removeTerminal, listLogs, showError, showSuccess } = vi.hoisted(() => ({
+  listTerminals: vi.fn(),
+  addTerminal: vi.fn(),
+  removeTerminal: vi.fn(),
   getStatus: vi.fn(),
   updateConfig: vi.fn(),
   releaseUser: vi.fn(),
@@ -16,7 +19,7 @@ const { getStatus, updateConfig, releaseUser, deleteFingerprint, listLogs, showE
 
 vi.mock('@/api/admin', () => ({
   adminAPI: {
-    antiDistill: { getStatus, updateConfig, releaseUser, deleteFingerprint },
+    antiDistill: { getStatus, updateConfig, releaseUser, deleteFingerprint, listTerminals, addTerminal, removeTerminal },
     riskControl: { listLogs },
   },
 }))
@@ -135,6 +138,9 @@ describe('AntiDistillView', () => {
     listLogs.mockResolvedValue({ items: [record()], total: 1, page: 1, page_size: 20, pages: 1 })
     updateConfig.mockImplementation(async (cfg: AntiDistillConfig) => cfg)
     releaseUser.mockResolvedValue(undefined)
+    listTerminals.mockResolvedValue([{ device_id: 'aaaaaaaa-1111', user_id: 0, note: 'scraper', created_at: '2026-12-13T12:00:00Z' }])
+    addTerminal.mockImplementation(async (e: { device_id: string; user_id: number }) => ({ ...e, created_at: '2026-12-13T12:00:00Z' }))
+    removeTerminal.mockResolvedValue({ removed: true })
   })
 
   it('loads distill records with request id, reason, points and excerpt', async () => {
@@ -180,6 +186,45 @@ describe('AntiDistillView', () => {
     await flushPromises()
     expect(updateConfig).not.toHaveBeenCalled()
     expect(showError).toHaveBeenCalled()
+  })
+
+  it('lists, adds and removes blocked terminals', async () => {
+    const wrapper = mount(AntiDistillView, { global: { stubs } })
+    await flushPromises()
+    const section = wrapper.get('[data-test="anti-distill-terminals"]')
+    expect(section.findAll('[data-test="terminal-row"]')).toHaveLength(1)
+    expect(section.text()).toContain('aaaaaaaa-1111')
+    expect(section.text()).toContain('admin.antiDistill.terminals.scopeAll')
+
+    await section.get('[data-test="terminal-device-input"]').setValue('bad id')
+    await section.get('[data-test="terminal-add"]').trigger('click')
+    expect(addTerminal).not.toHaveBeenCalled()
+    expect(showError).toHaveBeenCalledWith('admin.antiDistill.terminals.invalid')
+
+    await section.get('[data-test="terminal-device-input"]').setValue('ABCDEF0123456789')
+    await section.get('[data-test="terminal-user-input"]').setValue('384')
+    await section.get('[data-test="terminal-add"]').trigger('click')
+    await flushPromises()
+    expect(addTerminal).toHaveBeenCalledWith({ device_id: 'abcdef0123456789', user_id: 384, note: '' })
+    expect(listTerminals).toHaveBeenCalledTimes(2)
+
+    const remove = section.findAll('button').find((b) => b.text() === 'admin.antiDistill.terminals.remove')!
+    await remove.trigger('click')
+    await flushPromises()
+    expect(removeTerminal).toHaveBeenCalledWith('aaaaaaaa-1111', 0)
+  })
+
+  it('blocks the terminal of a record from the detail dialog', async () => {
+    const device = 'f'.repeat(64)
+    listLogs.mockResolvedValue({ items: [{ ...record(), engine_meta: { engine: 'anti_distill', device_id: device } }], total: 1, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mount(AntiDistillView, { global: { stubs } })
+    await flushPromises()
+    await wrapper.get('[data-test="anti-distill-records"] tbody tr').trigger('click')
+    expect(wrapper.get('[data-test="anti-distill-device-id"]').text()).toBe(device)
+    await wrapper.get('[data-test="block-terminal-user"]').trigger('click')
+    await flushPromises()
+    expect(addTerminal).toHaveBeenCalledWith({ device_id: device, user_id: 374, note: 'req-abc-123' })
+    expect(listTerminals).toHaveBeenCalledTimes(2)
   })
 
   it('releases a suspended user', async () => {

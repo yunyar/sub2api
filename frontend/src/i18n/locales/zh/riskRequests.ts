@@ -14,6 +14,7 @@ export default {
   reason: '原因',
   key: 'Key / 模型',
   excerpt: '输入摘要',
+  device: '终端',
   empty: '暂无风险请求',
   loadFailed: '加载失败',
   kinds: {

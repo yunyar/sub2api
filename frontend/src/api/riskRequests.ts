@@ -14,6 +14,7 @@ export interface RiskRequest {
   score: number
   features: string[]
   reason: string
+  device_id?: string
   excerpt: string
 }
 
@@ -37,8 +38,8 @@ export async function listRiskRequests(params: RiskRequestQuery): Promise<Pagina
 const csvCell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
 
 export function riskRequestsToCSV(items: RiskRequest[]): string {
-  const header = ['time', 'request_id', 'kind', 'score', 'reason', 'model', 'api_key', 'group', 'excerpt']
-  const rows = items.map((it) => [it.created_at, it.request_id, it.kind, it.score, it.reason, it.model, it.api_key_name, it.group_name, it.excerpt].map(csvCell).join(','))
+  const header = ['time', 'request_id', 'kind', 'score', 'reason', 'model', 'api_key', 'group', 'device_id', 'excerpt']
+  const rows = items.map((it) => [it.created_at, it.request_id, it.kind, it.score, it.reason, it.model, it.api_key_name, it.group_name, it.device_id || '', it.excerpt].map(csvCell).join(','))
   return '﻿' + [header.join(','), ...rows].join('\n')
 }
 

@@ -12,6 +12,7 @@ export interface AntiDistillLogView {
   matched: string
   upstreamMessage: string
   fingerprint: string
+  deviceId: string
   points: number
   rawDetail: string
 }
@@ -25,6 +26,7 @@ const ruleKeys: Record<string, string> = {
   upstream_fingerprint: 'fingerprint',
   upstream_refusal: 'upstreamRefusal',
   request_risk: 'requestRisk',
+  terminal_blocklist: 'terminal',
 }
 
 export function isAntiDistillLog(row: Pick<ContentModerationLog, 'mode' | 'action'> | null | undefined): boolean {
@@ -83,6 +85,7 @@ export function describeAntiDistillLog(row: ContentModerationLog, t: Translate):
     matched: parsed.matched,
     upstreamMessage: parsed.upstreamMessage,
     fingerprint: parsed.fingerprint,
+    deviceId: row.engine_meta?.device_id || parsed.fields.device || '',
     points: row.violation_count || 0,
     rawDetail: row.error || '',
   }
@@ -118,6 +121,18 @@ export function describeAntiDistillLog(row: ContentModerationLog, t: Translate):
         reason:
           t('admin.antiDistill.reasons.risk', { score: f.score || '-', features: features || '-' }) +
           (f.jev ? t('admin.antiDistill.reasons.jev', { prob: f.jev, adj: f.jev_adj || '0' }) : ''),
+      }
+    }
+    case 'distill_terminal_block': {
+      const scope = parsed.fields.scope || 'all'
+      const scopeLabel = scope.startsWith('user:')
+        ? t('admin.antiDistill.terminals.scopeUser', { id: scope.slice('user:'.length) })
+        : t('admin.antiDistill.terminals.scopeAll')
+      return {
+        ...base,
+        tone: 'block',
+        label: t('admin.antiDistill.actions.terminalBlock'),
+        reason: t('admin.antiDistill.reasons.terminal', { device: (base.deviceId || '-').slice(0, 12), scope: scopeLabel }),
       }
     }
     case 'distill_fp_block':

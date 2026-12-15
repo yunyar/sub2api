@@ -56,6 +56,7 @@
                 <td class="whitespace-nowrap px-4 py-3 text-sm text-gray-500 dark:text-gray-400">
                   <div>{{ row.api_key_name || '-' }}</div>
                   <div class="text-xs">{{ row.model || '-' }}</div>
+                  <div v-if="row.device_id" class="font-mono text-xs text-gray-400" :title="row.device_id" data-test="risk-device">{{ t('riskRequests.device') }} {{ row.device_id.slice(0, 12) }}</div>
                 </td>
                 <td class="max-w-md px-4 py-3 text-sm text-gray-500 dark:text-gray-400"><div class="line-clamp-2" :title="row.excerpt">{{ row.excerpt || '-' }}</div></td>
               </tr>
