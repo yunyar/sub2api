@@ -840,8 +840,14 @@ INSERT INTO user_affiliate_ledger (user_id, action, amount, source_user_id, froz
 	require.NoError(t, err)
 	require.InDelta(t, 5.0, overview.AvailableQuota, 1e-9)
 
+	// 生产中失败的提现会整体回滚；这里共用外层事务，用保存点模拟回滚，
+	// 避免预登记的提现流水残留影响后续断言。
+	_, err = client.ExecContext(txCtx, "SAVEPOINT lock_over")
+	require.NoError(t, err)
 	_, err = repo.WithdrawQuota(txCtx, inviter.ID, 6, newAffiliateWithdrawOperationID("lock-over"))
 	require.ErrorIs(t, err, service.ErrAffiliateQuotaInsufficient)
+	_, err = client.ExecContext(txCtx, "ROLLBACK TO SAVEPOINT lock_over")
+	require.NoError(t, err)
 
 	transferred, _, err := repo.TransferQuotaToBalance(txCtx, inviter.ID)
 	require.NoError(t, err)

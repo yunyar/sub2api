@@ -1472,29 +1472,43 @@ func affiliateLockedQuota(ctx context.Context, client affiliateQueryExecer, user
 	if len(excluded) == 0 {
 		return 0, nil
 	}
+	// 按时间顺序重放可用额度的进出：accrue（已解冻）入池，transfer/withdraw 出池；
+	// 出池优先消耗非排除来源的返利，剩余的排除来源返利即为锁定额度（口径从严）。
 	rows, err := client.QueryContext(ctx, `
-WITH pool AS (
-    SELECT amount, source_user_id,
-           SUM(amount) OVER (ORDER BY updated_at, id) AS cum_end
-    FROM user_affiliate_ledger
-    WHERE user_id = $1 AND action = 'accrue' AND frozen_until IS NULL
-), outflow AS (
-    SELECT COALESCE(SUM(amount), 0) AS total
-    FROM user_affiliate_ledger
-    WHERE user_id = $1 AND action IN ('transfer', 'withdraw') AND id <> $3
-)
-SELECT COALESCE(SUM(GREATEST(0, LEAST(p.amount, p.cum_end - o.total))), 0)::double precision
-FROM pool p CROSS JOIN outflow o
-WHERE p.source_user_id = ANY($2)`, userID, pq.Array(excluded), skipLedgerID)
+SELECT action, amount::double precision,
+       (action = 'accrue' AND source_user_id IS NOT NULL AND source_user_id = ANY($2)) AS excluded_source
+FROM user_affiliate_ledger
+WHERE user_id = $1
+  AND ((action = 'accrue' AND frozen_until IS NULL)
+       OR (action IN ('transfer', 'withdraw') AND id <> $3))
+ORDER BY CASE WHEN action = 'accrue' THEN updated_at ELSE created_at END, id`, userID, pq.Array(excluded), skipLedgerID)
 	if err != nil {
 		return 0, fmt.Errorf("query locked affiliate quota: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var locked float64
-	if rows.Next() {
-		if err := rows.Scan(&locked); err != nil {
+	var normal, locked float64
+	for rows.Next() {
+		var (
+			action         string
+			amount         float64
+			excludedSource bool
+		)
+		if err := rows.Scan(&action, &amount, &excludedSource); err != nil {
 			return 0, err
 		}
+		switch {
+		case action != "accrue":
+			fromNormal := math.Min(normal, amount)
+			normal -= fromNormal
+			locked = math.Max(0, locked-(amount-fromNormal))
+		case excludedSource:
+			locked += amount
+		default:
+			normal += amount
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
 	}
 	return locked, rows.Close()
 }
