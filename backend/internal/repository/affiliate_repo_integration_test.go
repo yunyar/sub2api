@@ -800,3 +800,89 @@ func TestAffiliateRepository_ListAffiliateRebateRecords_IncludesNonOrderAccruals
 	require.Equal(t, invitee.ID, *record.InviteeID)
 	require.InDelta(t, 2.0, record.RebateAmount, 1e-9)
 }
+
+func mustSetAffiliateExcludedSources(t *testing.T, ctx context.Context, client *dbent.Client, ids string) {
+	t.Helper()
+	_, err := client.ExecContext(ctx, `
+INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, NOW())
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, service.SettingRechargeBonusExcludedUserIDs, ids)
+	require.NoError(t, err)
+}
+
+// TestAffiliateRepository_ExcludedInviteeRebatesStayLocked 验证排除名单内被邀请人
+// 产生的历史返利对邀请人冻结：已解冻部分不能转余额、未到期部分不会解冻，
+// 来自其他被邀请人的返利照常可用。
+func TestAffiliateRepository_ExcludedInviteeRebatesStayLocked(t *testing.T) {
+	ctx := context.Background()
+	tx := testEntTx(t)
+	txCtx := dbent.NewTxContext(ctx, tx)
+	client := tx.Client()
+	repo := NewAffiliateRepository(client, integrationDB)
+
+	inviter := mustCreateAffiliateWithdrawUser(t, client, "lock-inviter")
+	excludedInvitee := mustCreateAffiliateWithdrawUser(t, client, "lock-excluded")
+	normalInvitee := mustCreateAffiliateWithdrawUser(t, client, "lock-normal")
+	mustSeedAffiliateQuota(t, txCtx, client, inviter.ID, 15, 4, 19)
+	_, err := client.ExecContext(txCtx, `
+INSERT INTO user_affiliate_ledger (user_id, action, amount, source_user_id, frozen_until, created_at, updated_at) VALUES
+($1, 'accrue', 10, $2, NULL, NOW(), NOW()),
+($1, 'accrue', 5, $3, NULL, NOW(), NOW()),
+($1, 'accrue', 4, $2, NOW() - INTERVAL '1 hour', NOW(), NOW())`, inviter.ID, excludedInvitee.ID, normalInvitee.ID)
+	require.NoError(t, err)
+	mustSetAffiliateExcludedSources(t, txCtx, client, fmt.Sprintf("[%d]", excludedInvitee.ID))
+
+	summary, err := repo.EnsureUserAffiliate(txCtx, inviter.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 5.0, summary.AffQuota, 1e-9)
+	require.InDelta(t, 14.0, summary.AffFrozenQuota, 1e-9)
+
+	overview, err := repo.GetAffiliateUserOverview(txCtx, inviter.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 5.0, overview.AvailableQuota, 1e-9)
+
+	_, err = repo.WithdrawQuota(txCtx, inviter.ID, 6, newAffiliateWithdrawOperationID("lock-over"))
+	require.ErrorIs(t, err, service.ErrAffiliateQuotaInsufficient)
+
+	transferred, _, err := repo.TransferQuotaToBalance(txCtx, inviter.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 5.0, transferred, 1e-9)
+	require.InDelta(t, 10.0, querySingleFloat(t, txCtx, client,
+		"SELECT aff_quota::double precision FROM user_affiliates WHERE user_id = $1", inviter.ID), 1e-9)
+	require.InDelta(t, 4.0, querySingleFloat(t, txCtx, client,
+		"SELECT aff_frozen_quota::double precision FROM user_affiliates WHERE user_id = $1", inviter.ID), 1e-9)
+
+	_, _, err = repo.TransferQuotaToBalance(txCtx, inviter.ID)
+	require.ErrorIs(t, err, service.ErrAffiliateQuotaEmpty)
+
+	// 移出名单后锁定解除，到期冻结额度也照常解冻。
+	mustSetAffiliateExcludedSources(t, txCtx, client, "[]")
+	transferred, _, err = repo.TransferQuotaToBalance(txCtx, inviter.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 14.0, transferred, 1e-9)
+}
+
+// TestAffiliateRepository_ExcludedLockIgnoresAlreadyTransferredRebates 验证排除账号
+// 的返利若早已被转出，不会反过来锁住之后来自其他被邀请人的返利。
+func TestAffiliateRepository_ExcludedLockIgnoresAlreadyTransferredRebates(t *testing.T) {
+	ctx := context.Background()
+	tx := testEntTx(t)
+	txCtx := dbent.NewTxContext(ctx, tx)
+	client := tx.Client()
+	repo := NewAffiliateRepository(client, integrationDB)
+
+	inviter := mustCreateAffiliateWithdrawUser(t, client, "fifo-inviter")
+	excludedInvitee := mustCreateAffiliateWithdrawUser(t, client, "fifo-excluded")
+	normalInvitee := mustCreateAffiliateWithdrawUser(t, client, "fifo-normal")
+	mustSeedAffiliateQuota(t, txCtx, client, inviter.ID, 5, 0, 15)
+	_, err := client.ExecContext(txCtx, `
+INSERT INTO user_affiliate_ledger (user_id, action, amount, source_user_id, created_at, updated_at) VALUES
+($1, 'accrue', 10, $2, NOW() - INTERVAL '3 hour', NOW() - INTERVAL '3 hour'),
+($1, 'transfer', 10, NULL, NOW() - INTERVAL '2 hour', NOW() - INTERVAL '2 hour'),
+($1, 'accrue', 5, $3, NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour')`, inviter.ID, excludedInvitee.ID, normalInvitee.ID)
+	require.NoError(t, err)
+	mustSetAffiliateExcludedSources(t, txCtx, client, fmt.Sprintf("[%d]", excludedInvitee.ID))
+
+	result, err := repo.WithdrawQuota(txCtx, inviter.ID, 5, newAffiliateWithdrawOperationID("fifo"))
+	require.NoError(t, err)
+	require.InDelta(t, 0.0, result.AvailableQuotaAfter, 1e-9)
+}

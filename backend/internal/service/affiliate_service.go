@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -339,6 +340,22 @@ func (s *AffiliateService) AccrueInviteRebate(ctx context.Context, inviteeUserID
 	return s.AccrueInviteRebateForOrder(ctx, inviteeUserID, baseRechargeAmount, nil)
 }
 
+func (s *AffiliateService) rebateParticipationExcluded(ctx context.Context, userIDs ...int64) (bool, error) {
+	if s == nil || s.settingService == nil || s.settingService.settingRepo == nil {
+		return false, nil
+	}
+	for _, userID := range userIDs {
+		excluded, err := IsRechargePromotionExcluded(ctx, s.settingService.settingRepo, userID)
+		if err != nil {
+			return false, fmt.Errorf("check recharge promotion exclusion: %w", err)
+		}
+		if excluded {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *AffiliateService) AccrueInviteRebateForOrder(ctx context.Context, inviteeUserID int64, baseRechargeAmount float64, sourceOrderID *int64) (float64, error) {
 	if s == nil || s.repo == nil {
 		return 0, nil
@@ -357,6 +374,11 @@ func (s *AffiliateService) AccrueInviteRebateForOrder(ctx context.Context, invit
 	}
 	if inviteeSummary.InviterID == nil || *inviteeSummary.InviterID <= 0 {
 		return 0, nil
+	}
+	// 「不参与充值优惠和任务花园的账号」同样不参与充值返利：
+	// 名单内账号充值不给邀请人返利，名单内邀请人也拿不到返利。
+	if excluded, err := s.rebateParticipationExcluded(ctx, inviteeUserID, *inviteeSummary.InviterID); err != nil || excluded {
+		return 0, err
 	}
 
 	// 加载邀请人 profile，优先使用专属比例（覆盖全局）

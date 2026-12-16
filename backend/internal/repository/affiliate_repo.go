@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -31,7 +33,7 @@ SELECT ua.user_id,
        (ua.aff_rebate_rate_percent IS NOT NULL) AS has_custom_rate,
        ua.aff_count,
        COALESCE(rebated.rebated_invitee_count, 0),
-       (ua.aff_quota + COALESCE(matured.matured_frozen_quota, 0))::double precision,
+       (ua.aff_quota - LEAST(ua.aff_quota, $3::numeric) + COALESCE(matured.matured_frozen_quota, 0))::double precision,
        ua.aff_history_quota::double precision
 FROM user_affiliates ua
 JOIN users u ON u.id = ua.user_id
@@ -45,6 +47,7 @@ LEFT JOIN (
     SELECT user_id, COALESCE(SUM(amount), 0)::double precision AS matured_frozen_quota
     FROM user_affiliate_ledger
     WHERE action = 'accrue' AND frozen_until IS NOT NULL AND frozen_until <= NOW()
+      AND (source_user_id IS NULL OR NOT (source_user_id = ANY($2)))
     GROUP BY user_id
 ) matured ON matured.user_id = ua.user_id
 WHERE ua.user_id = $1
@@ -192,6 +195,11 @@ func (r *affiliateRepository) ThawFrozenQuota(ctx context.Context, userID int64)
 
 // thawFrozenQuotaTx moves matured frozen quota to available quota within an existing tx.
 func thawFrozenQuotaTx(txCtx context.Context, txClient *dbent.Client, userID int64) (float64, error) {
+	excluded, err := affiliateExcludedSourceUserIDs(txCtx, txClient)
+	if err != nil {
+		return 0, err
+	}
+	// 来自「不参与充值优惠和任务花园」账号的返利保持冻结，移出名单后才会正常解冻。
 	rows, err := txClient.QueryContext(txCtx, `
 WITH matured AS (
     UPDATE user_affiliate_ledger
@@ -199,9 +207,10 @@ WITH matured AS (
     WHERE user_id = $1
       AND frozen_until IS NOT NULL
       AND frozen_until <= NOW()
+      AND (source_user_id IS NULL OR NOT (source_user_id = ANY($2)))
     RETURNING amount
 )
-SELECT COALESCE(SUM(amount), 0) FROM matured`, userID)
+SELECT COALESCE(SUM(amount), 0) FROM matured`, userID, pq.Array(excluded))
 	if err != nil {
 		return 0, fmt.Errorf("thaw frozen quota: %w", err)
 	}
@@ -246,24 +255,30 @@ func (r *affiliateRepository) TransferQuotaToBalance(ctx context.Context, userID
 			return fmt.Errorf("thaw before transfer: %w", err)
 		}
 
+		locked, err := affiliateLockedQuota(txCtx, txClient, userID, 0)
+		if err != nil {
+			return err
+		}
+
 		rows, err := txClient.QueryContext(txCtx, `
 WITH claimed AS (
-	SELECT aff_quota::double precision AS amount
+	SELECT (aff_quota - LEAST(aff_quota, $2::numeric))::double precision AS amount,
+	       LEAST(aff_quota, $2::numeric) AS kept
 	FROM user_affiliates
 	WHERE user_id = $1
-	  AND aff_quota > 0
+	  AND aff_quota - LEAST(aff_quota, $2::numeric) > 0
 	FOR UPDATE
 ),
 cleared AS (
 	UPDATE user_affiliates ua
-	SET aff_quota = 0,
+	SET aff_quota = c.kept,
 	    updated_at = NOW()
 	FROM claimed c
 	WHERE ua.user_id = $1
 	RETURNING c.amount
 )
 SELECT amount
-FROM cleared`, userID)
+FROM cleared`, userID, locked)
 		if err != nil {
 			return fmt.Errorf("claim affiliate quota: %w", err)
 		}
@@ -373,12 +388,17 @@ func (r *affiliateRepository) WithdrawQuota(ctx context.Context, userID int64, a
 			return fmt.Errorf("thaw before withdraw: %w", err)
 		}
 
+		locked, err := affiliateLockedQuota(txCtx, txClient, userID, ledgerID)
+		if err != nil {
+			return err
+		}
+
 		res, err := txClient.ExecContext(txCtx, `
 UPDATE user_affiliates
 SET aff_quota = aff_quota - $1,
     updated_at = NOW()
 WHERE user_id = $2
-  AND aff_quota >= $1`, amount, userID)
+  AND aff_quota - LEAST(aff_quota, $3::numeric) >= $1`, amount, userID, locked)
 		if err != nil {
 			return fmt.Errorf("deduct affiliate quota: %w", err)
 		}
@@ -812,7 +832,15 @@ func (r *affiliateRepository) GetAffiliateUserOverview(ctx context.Context, user
 		return nil, service.ErrUserNotFound
 	}
 	client := clientFromContext(ctx, r.client)
-	rows, err := client.QueryContext(ctx, affiliateUserOverviewSQL, userID)
+	excluded, err := affiliateExcludedSourceUserIDs(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	locked, err := affiliateLockedQuota(ctx, client, userID, 0)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := client.QueryContext(ctx, affiliateUserOverviewSQL, userID, pq.Array(excluded), locked)
 	if err != nil {
 		return nil, err
 	}
@@ -1005,6 +1033,18 @@ WHERE user_id = $1`, userID)
 	if rebateRate.Valid {
 		v := rebateRate.Float64
 		out.AffRebateRatePercent = &v
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	// 展示口径：被锁定的返利（来自排除账号）计入冻结，不计入可用。
+	locked, err := affiliateLockedQuota(ctx, client, userID, 0)
+	if err != nil {
+		return nil, err
+	}
+	if locked = math.Min(locked, out.AffQuota); locked > 0 {
+		out.AffQuota -= locked
+		out.AffFrozenQuota += locked
 	}
 	return &out, nil
 }
@@ -1392,4 +1432,69 @@ func scanInt64(ctx context.Context, client affiliateQueryExecer, query string, a
 		return 0, err
 	}
 	return v, nil
+}
+
+// affiliateExcludedSourceUserIDs 读取「不参与充值优惠和任务花园的账号」名单。
+// 名单内账号充值产生的历史返利对邀请人保持冻结，不能转余额或提现。
+func affiliateExcludedSourceUserIDs(ctx context.Context, client affiliateQueryExecer) ([]int64, error) {
+	rows, err := client.QueryContext(ctx, `SELECT value FROM settings WHERE key = $1`, service.SettingRechargeBonusExcludedUserIDs)
+	if err != nil {
+		return nil, fmt.Errorf("query recharge promotion exclusions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var raw string
+	if rows.Next() {
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	ids := []int64{}
+	if strings.TrimSpace(raw) == "" {
+		return ids, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+		return nil, fmt.Errorf("decode recharge promotion exclusions: %w", err)
+	}
+	return ids, nil
+}
+
+// affiliateLockedQuota 计算邀请人可用额度中仍来自排除账号、尚未被转出的部分。
+// 已解冻的返利按变为可用的先后顺序（先进先出）抵扣历史转余额与提现，
+// 剩余的排除账号来源金额即为锁定额度。skipLedgerID 用于排除本次提现的占位流水。
+func affiliateLockedQuota(ctx context.Context, client affiliateQueryExecer, userID, skipLedgerID int64) (float64, error) {
+	excluded, err := affiliateExcludedSourceUserIDs(ctx, client)
+	if err != nil {
+		return 0, err
+	}
+	if len(excluded) == 0 {
+		return 0, nil
+	}
+	rows, err := client.QueryContext(ctx, `
+WITH pool AS (
+    SELECT amount, source_user_id,
+           SUM(amount) OVER (ORDER BY updated_at, id) AS cum_end
+    FROM user_affiliate_ledger
+    WHERE user_id = $1 AND action = 'accrue' AND frozen_until IS NULL
+), outflow AS (
+    SELECT COALESCE(SUM(amount), 0) AS total
+    FROM user_affiliate_ledger
+    WHERE user_id = $1 AND action IN ('transfer', 'withdraw') AND id <> $3
+)
+SELECT COALESCE(SUM(GREATEST(0, LEAST(p.amount, p.cum_end - o.total))), 0)::double precision
+FROM pool p CROSS JOIN outflow o
+WHERE p.source_user_id = ANY($2)`, userID, pq.Array(excluded), skipLedgerID)
+	if err != nil {
+		return 0, fmt.Errorf("query locked affiliate quota: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var locked float64
+	if rows.Next() {
+		if err := rows.Scan(&locked); err != nil {
+			return 0, err
+		}
+	}
+	return locked, rows.Close()
 }

@@ -191,11 +191,34 @@ func countAnthropicImages(list []gjson.Result) int {
 	return total
 }
 
+// anthropicPrecheckForeignContentTypes 是 OpenAI Chat / Responses 协议的内容块类型。
+// Claude 原生 /v1/messages 一律返回 "Input tag '<type>' found using 'type' does not match
+// any of the expected tags"，Anthropic 链路不会改写它们，转发上游只会白白消耗账号请求。
+var anthropicPrecheckForeignContentTypes = map[string]struct{}{
+	"image_url":   {},
+	"input_text":  {},
+	"input_image": {},
+	"input_file":  {},
+	"input_audio": {},
+	"output_text": {},
+	"refusal":     {},
+	"file":        {},
+	"audio":       {},
+	"video_url":   {},
+}
+
+// anthropicPrecheckExpectedContentTags 取自上游 400 原文。
+const anthropicPrecheckExpectedContentTags = "'bash_code_execution_tool_result', 'code_execution_tool_result', 'connector_text', 'container_upload', 'document', 'image', 'mid_conv_system', 'redacted_thinking', 'search_result', 'server_tool_use', 'text', 'text_editor_code_execution_tool_result', 'thinking', 'tool_result', 'tool_search_tool_result', 'tool_use', 'web_fetch_tool_result', 'web_search_tool_result'"
+
 func precheckContentBlock(block gjson.Result, path string, pc precheckContext, depth int) (string, bool) {
 	if !block.IsObject() || depth > 4 {
 		return "", true
 	}
-	switch block.Get("type").String() {
+	blockType := block.Get("type").String()
+	if _, foreign := anthropicPrecheckForeignContentTypes[blockType]; foreign {
+		return fmt.Sprintf("%s: Input tag '%s' found using 'type' does not match any of the expected tags: %s", path, blockType, anthropicPrecheckExpectedContentTags), false
+	}
+	switch blockType {
 	case "text":
 		if text := block.Get("text"); text.Type == gjson.String && strings.TrimSpace(text.String()) == "" {
 			return "messages: text content blocks must contain non-whitespace text", false
