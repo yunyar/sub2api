@@ -25,7 +25,7 @@ export default {
       risk: 'Per-request risk scoring',
       riskHint: 'Scores each request, not the user, for batch-distillation patterns. Observe-only scoring runs async with no added latency. Records carry the downstream-visible request ID (X-Client-Request-ID), queryable by downstream on the Risk requests page or API.',
       jev: 'TypeSafe Jev review',
-      jevHint: 'Requests whose local score falls in the range are sent to Jev in the background to judge whether they look like batch training-data generation; the probability adjusts the score (0.5 = no change). No added latency and never blocks on its own; only the truncated system prompt and last user message are sent. Add a TypeSafe account under Accounts first.',
+      jevHint: 'Requests whose local score falls in the range are sent to Jev in the background to judge whether they look like batch training-data generation; the probability adjusts the score (0.5 = no change). No added latency; in enforce mode requests below the block threshold pass first, and if the review pushes them over it they are only recorded and penalized, never blocked retroactively. Only the truncated system prompt and last user message are sent. Uses the TypeSafe key configured under Content Moderation.',
       points: 'Risk points',
       pointsHint: 'Each hit adds points by type. Points accumulate within the window below and trigger the matching penalty tier.',
       penalties: 'Penalty tiers',
@@ -177,7 +177,8 @@ export default {
     },
     jevStatus: {
       ready: '{accounts} TypeSafe account(s) available; {used} / {limit} reviews in the last 24h',
-      noAccount: 'No schedulable TypeSafe account found; reviews will not run even if enabled',
+      readyKeys: 'Using {keys} TypeSafe key(s) from Content Moderation; {used} / {limit} reviews in the last 24h',
+      noAccount: 'No TypeSafe key configured under Content Moderation; reviews will not run even if enabled',
     },
     riskFeatures: {
       template_reuse: 'Templated batch questions',
@@ -194,6 +195,7 @@ export default {
       paramBlock: 'Pre-block · invalid parameter',
       paramObserve: 'Observed · unknown parameter value (allowed)',
       riskObserve: 'Observed · request risk score',
+      riskJevFlag: 'Penalized · Jev review',
       riskBlock: 'Pre-block · request risk score',
       promptBlock: 'Pre-block · distillation prompt',
       promptObserve: 'Observed · distillation prompt',

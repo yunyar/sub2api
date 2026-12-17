@@ -436,6 +436,8 @@ type AntiDistillService struct {
 	refreshMu   sync.Mutex
 	now         func() time.Time
 	accountRepo AccountRepository
+	// contentModeration 提供内容审计里配置的 TypeSafe 密钥，供 Jev 复核使用。
+	contentModeration *ContentModerationService
 	// jevEvaluate 调用 TypeSafe Jev 返回 0-1 概率，测试中替换。
 	jevEvaluate func(ctx context.Context, state string) (float64, error)
 
@@ -468,6 +470,7 @@ func NewAntiDistillService(
 		billingCache:         billingCache,
 		emailService:         emailService,
 		accountRepo:          accountRepo,
+		contentModeration:    contentModeration,
 		now:                  time.Now,
 	}
 	svc.jevEvaluate = svc.defaultJevEvaluate
@@ -1109,7 +1112,10 @@ type AntiDistillStatus struct {
 	Blocked    int64                   `json:"blocked"`
 	Suspended  []AntiDistillSuspension `json:"suspended"`
 	StoreReady bool                    `json:"store_ready"`
-	// JevAccounts 是可调度的 TypeSafe 账号数，为 0 时 Jev 复核不会生效。
+	// JevKeys 是内容审计里配置的 TypeSafe 密钥数（Jev 复核优先使用）。
+	JevKeys int `json:"jev_keys"`
+	// JevAccounts 是可调度的 TypeSafe 账号数（兼容旧配置的备用来源）。
+	// JevKeys 与 JevAccounts 都为 0 时 Jev 复核不会生效。
 	JevAccounts int `json:"jev_accounts"`
 	// JevUsed24h 是最近 24 小时已调用 Jev 的次数。
 	JevUsed24h int `json:"jev_used_24h"`
@@ -1121,6 +1127,9 @@ func (s *AntiDistillService) Status(ctx context.Context) (*AntiDistillStatus, er
 		return nil, err
 	}
 	out := &AntiDistillStatus{Config: cfg, Checked: s.checked.Load(), Blocked: s.blocked.Load(), StoreReady: s.store != nil, Suspended: []AntiDistillSuspension{}}
+	if s.contentModeration != nil {
+		out.JevKeys = s.contentModeration.TypeSafeJevKeyCount(ctx)
+	}
 	if s.accountRepo != nil {
 		if accounts, err := s.accountRepo.ListSchedulableByPlatform(ctx, PlatformTypeSafe); err == nil {
 			for i := range accounts {

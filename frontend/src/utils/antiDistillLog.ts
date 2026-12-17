@@ -106,8 +106,10 @@ export function describeAntiDistillLog(row: ContentModerationLog, t: Translate):
       return { ...base, tone: observe ? 'observe' : 'block', label: t(observe ? 'admin.antiDistill.actions.promptObserve' : 'admin.antiDistill.actions.promptBlock'), reason }
     }
     case 'distill_risk_observe':
+    case 'distill_risk_jev_flag':
     case 'distill_risk_block': {
       const observe = row.action === 'distill_risk_observe'
+      const jevFlag = row.action === 'distill_risk_jev_flag'
       const f = parsed.fields
       const features = (f.features || '')
         .split(',')
@@ -116,8 +118,8 @@ export function describeAntiDistillLog(row: ContentModerationLog, t: Translate):
         .join('、')
       return {
         ...base,
-        tone: observe ? 'observe' : 'block',
-        label: t(observe ? 'admin.antiDistill.actions.riskObserve' : 'admin.antiDistill.actions.riskBlock'),
+        tone: jevFlag ? 'warn' : observe ? 'observe' : 'block',
+        label: t(jevFlag ? 'admin.antiDistill.actions.riskJevFlag' : observe ? 'admin.antiDistill.actions.riskObserve' : 'admin.antiDistill.actions.riskBlock'),
         reason:
           t('admin.antiDistill.reasons.risk', { score: f.score || '-', features: features || '-' }) +
           (f.jev ? t('admin.antiDistill.reasons.jev', { prob: f.jev, adj: f.jev_adj || '0' }) : ''),

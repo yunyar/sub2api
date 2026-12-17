@@ -84,6 +84,7 @@ export interface AntiDistillStatus {
   suspended: AntiDistillSuspension[]
   store_ready: boolean
   jev_accounts?: number
+  jev_keys?: number
   jev_used_24h?: number
 }
 

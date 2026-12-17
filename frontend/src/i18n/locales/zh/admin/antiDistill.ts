@@ -25,7 +25,7 @@ export default {
       risk: '逐条请求风险打分',
       riskHint: '不看用户，只看单条请求像不像批量蒸馏。只观察时异步计算、不增加延迟；记录带下游可见的请求号（X-Client-Request-ID），下游可在「风险请求」页面或接口查询。',
       jev: 'TypeSafe Jev 复核',
-      jevHint: '本地分数落在区间内的请求，在后台异步交给 Jev 判断是否像批量生成训练数据，按概率加减分（0.5 不变）。不增加请求延迟，不单独决定拦截；只发送截断后的 system 与最后一条用户消息。需先在账号管理中添加 TypeSafe 账号。',
+      jevHint: '本地分数落在区间内的请求，在后台异步交给 Jev 判断是否像批量生成训练数据，按概率加减分（0.5 不变）。不增加请求延迟；拦截模式下未到拦截线的请求先放行，复核后达到拦截线只记录并计违规分，不追溯拦截。只发送截断后的 system 与最后一条用户消息。密钥使用「内容审计」里配置的 TypeSafe 密钥。',
       points: '风险积分',
       pointsHint: '每次命中按类型加分，积分在下方窗口内累计，达到各档阈值触发对应处置。',
       penalties: '分级处置',
@@ -177,7 +177,8 @@ export default {
     },
     jevStatus: {
       ready: '可用 TypeSafe 账号 {accounts} 个；近 24 小时已复核 {used} / {limit} 次',
-      noAccount: '未找到可调度的 TypeSafe 账号，开启后也不会复核',
+      readyKeys: '使用内容审计中的 TypeSafe 密钥 {keys} 个；近 24 小时已复核 {used} / {limit} 次',
+      noAccount: '内容审计中未配置 TypeSafe 密钥，开启后也不会复核',
     },
     riskFeatures: {
       template_reuse: '同一模板批量提问',
@@ -194,6 +195,7 @@ export default {
       paramBlock: '前置拦截 · 非法参数',
       paramObserve: '观察 · 未知参数取值（已放行）',
       riskObserve: '观察 · 请求风险分',
+      riskJevFlag: '计分 · Jev 复核判定',
       riskBlock: '前置拦截 · 请求风险分',
       promptBlock: '前置拦截 · 蒸馏话术',
       promptObserve: '观察 · 蒸馏话术',

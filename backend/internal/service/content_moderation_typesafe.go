@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
 	"strings"
 	"time"
 
@@ -113,4 +114,67 @@ func moderationAttemptMeta(cfg *ContentModerationConfig, input ContentModeration
 	}
 	// Actual model remains empty until the upstream returns a successful response.
 	return meta
+}
+
+// ErrTypeSafeJevUnconfigured 表示内容审计里没有配置 TypeSafe 密钥。
+var ErrTypeSafeJevUnconfigured = errors.New("typesafe key not configured in content moderation")
+
+// typeSafeJevProfile 读取内容审计里的 TypeSafe 引擎配置（地址、模型、代理、密钥），
+// 与审计当前选用哪个引擎无关。
+func (s *ContentModerationService) typeSafeJevProfile(ctx context.Context) (*ContentModerationConfig, []string, error) {
+	if s == nil || s.settingRepo == nil {
+		return nil, nil, ErrTypeSafeJevUnconfigured
+	}
+	cfg, err := s.loadConfig(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	ts := cfg.effectiveEngine(ContentModerationEngineTypeSafe)
+	keys := ts.apiKeys()
+	if len(keys) == 0 {
+		return nil, nil, ErrTypeSafeJevUnconfigured
+	}
+	return ts, keys, nil
+}
+
+// TypeSafeJevKeyCount 返回内容审计里配置的 TypeSafe 密钥数量。
+func (s *ContentModerationService) TypeSafeJevKeyCount(ctx context.Context) int {
+	_, keys, err := s.typeSafeJevProfile(ctx)
+	if err != nil {
+		return 0
+	}
+	return len(keys)
+}
+
+// EvaluateTypeSafeJev 用内容审计里配置的 TypeSafe 引擎回答一组 Jev 问题，供防蒸馏复核复用。
+// 多个密钥时从随机位置开始轮换，任一密钥成功即返回。
+func (s *ContentModerationService) EvaluateTypeSafeJev(ctx context.Context, state string, questions map[string]typesafe.Question, timeout time.Duration) (map[string]float64, error) {
+	ts, keys, err := s.typeSafeJevProfile(ctx)
+	if err != nil {
+		return nil, err
+	}
+	client, err := s.moderationHTTPClient(ctx, ts)
+	if err != nil {
+		return nil, err
+	}
+	model := strings.TrimSpace(ts.Model)
+	if model == "" {
+		model = typesafe.JevLatestModel
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	start := rand.IntN(len(keys))
+	var lastErr error
+	for i := range keys {
+		key := keys[(start+i)%len(keys)]
+		result, _, err := typesafe.Evaluate(ctx, client, ts.BaseURL, key, typesafe.Request{Model: model, State: state, Questions: questions})
+		if err == nil {
+			return result.Scores, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, lastErr
 }

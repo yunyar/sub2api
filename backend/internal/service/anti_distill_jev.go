@@ -13,8 +13,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 )
 
-// TypeSafe Jev 复核：只对本地打分落在灰区的请求、在异步路径上调用，结果只微调风险分，
-// 绝不单独决定拦截或处罚。使用后台已添加的 TypeSafe 账号，不另配密钥。
+// TypeSafe Jev 复核：只对本地打分落在灰区的请求、在异步路径上调用，结果只微调风险分。
+// 密钥优先取内容审计里配置的 TypeSafe 引擎，没有时再用账号管理里的 TypeSafe 账号（兼容旧配置）。
+// 观察模式下复核结果决定是否留观察记录；拦截模式下请求先按本地分放行，复核在后台进行，
+// 调整后达到拦截线时只记录并计违规积分，不追溯拦截已放行的请求。
 const (
 	antiDistillJevQuestionID   = "distill"
 	antiDistillJevTimeout      = 10 * time.Second
@@ -31,8 +33,21 @@ const antiDistillJevInstruction = "仅判断下面这条 API 请求的内容，�
 
 var errAntiDistillJevUnavailable = errors.New("no schedulable typesafe account")
 
-// defaultJevEvaluate 取第一个可调度的 TypeSafe 账号调用 Jev，返回 0-1 概率。
+func antiDistillJevQuestions() map[string]typesafe.Question {
+	return map[string]typesafe.Question{antiDistillJevQuestionID: {Type: "noul", Instructions: antiDistillJevInstruction}}
+}
+
+// defaultJevEvaluate 优先用内容审计里的 TypeSafe 密钥，其次取第一个可调度的 TypeSafe 账号，返回 0-1 概率。
 func (s *AntiDistillService) defaultJevEvaluate(ctx context.Context, state string) (float64, error) {
+	if s.contentModeration != nil {
+		scores, err := s.contentModeration.EvaluateTypeSafeJev(ctx, state, antiDistillJevQuestions(), antiDistillJevTimeout)
+		if err == nil {
+			return scores[antiDistillJevQuestionID], nil
+		}
+		if !errors.Is(err, ErrTypeSafeJevUnconfigured) {
+			return 0, err
+		}
+	}
 	if s.accountRepo == nil {
 		return 0, errAntiDistillJevUnavailable
 	}
@@ -53,7 +68,7 @@ func callAntiDistillJev(ctx context.Context, baseURL, key, state string) (float6
 	defer cancel()
 	res, _, err := typesafe.Evaluate(ctx, &http.Client{Timeout: antiDistillJevTimeout}, baseURL, key, typesafe.Request{
 		Model: typesafe.JevLatestModel, State: state,
-		Questions: map[string]typesafe.Question{antiDistillJevQuestionID: {Type: "noul", Instructions: antiDistillJevInstruction}},
+		Questions: antiDistillJevQuestions(),
 	})
 	if err != nil {
 		return 0, err
@@ -100,7 +115,7 @@ func (s *AntiDistillService) jevQuotaAvailable(ctx context.Context, cfg *AntiDis
 
 // jevReview 返回调整后的分数与附加到 detail 的说明；未复核时原样返回。
 func (s *AntiDistillService) jevReview(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, f antiDistillRiskFeatures, system, lastUser string, score int) (int, string) {
-	if !cfg.JevEnabled || s.jevEvaluate == nil || score < cfg.JevMinScore || score > cfg.JevMaxScore || strings.TrimSpace(lastUser) == "" {
+	if !s.jevEligible(cfg, score, lastUser) {
 		return score, ""
 	}
 	if !s.jevQuotaAvailable(ctx, cfg, input.APIKeyID, f.TemplateHash) {
@@ -123,4 +138,9 @@ func (s *AntiDistillService) jevReview(ctx context.Context, cfg *AntiDistillConf
 		adjusted = 100
 	}
 	return adjusted, fmt.Sprintf(" jev=%.2f jev_adj=%+d", p, adj)
+}
+
+// jevEligible 判断请求是否落在 Jev 复核区间。
+func (s *AntiDistillService) jevEligible(cfg *AntiDistillConfig, score int, lastUser string) bool {
+	return cfg.JevEnabled && s.jevEvaluate != nil && score >= cfg.JevMinScore && score <= cfg.JevMaxScore && strings.TrimSpace(lastUser) != ""
 }

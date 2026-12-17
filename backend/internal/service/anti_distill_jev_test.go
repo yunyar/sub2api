@@ -2,11 +2,16 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/stretchr/testify/require"
 )
 
@@ -95,16 +100,122 @@ func TestAntiDistillJevRespectsLimitsAndDisabled(t *testing.T) {
 	require.Equal(t, 2, *calls)
 }
 
-func TestAntiDistillJevNotCalledWhenBlockingSync(t *testing.T) {
+func jevActionLogs(f *antiDistillFixture, action string) []ContentModerationLog {
+	var out []ContentModerationLog
+	for _, l := range f.logs.logs {
+		if l.Action == action {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// 拦截模式：灰区请求先按本地分放行，后台 Jev 复核；调整后达到拦截线只记录并计分，不追溯拦截。
+func TestAntiDistillJevFollowUpInEnforceMode(t *testing.T) {
 	f, calls := jevTestFixture(t, 1.0, nil)
 	cfg := DefaultAntiDistillConfig()
+	cfg.Mode = AntiDistillModeEnforce
+	cfg.RiskObserveScore = 40
+	cfg.RiskBlockScore = 70
 	cfg.JevEnabled = true
-	cfg.JevMinScore = 0
-	cfg.RiskBlockScore = 90
+	cfg.JevMinScore = 20
+	cfg.JevMaxScore = 85
+	cfg.JevAdjust = 20
+	cfg.JevPerTemplateLimit = 1000
 	_, err := f.svc.UpdateConfig(context.Background(), *cfg)
 	require.NoError(t, err)
-	f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(batchDistillBody(1), "s-1"))
-	require.Zero(t, *calls, "同步拦截路径不调用 Jev，避免增加延迟")
+
+	// 单条 25 分 → Jev +20 = 45：达到观察线，留观察记录，请求放行
+	d := f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(batchDistillBody(1), "e-1"))
+	require.Nil(t, d)
+	require.Equal(t, 1, *calls)
+	obs := jevActionLogs(f, AntiDistillActionRiskObserve)
+	require.Len(t, obs, 1)
+	require.Contains(t, obs[0].Error, "score=45")
+	require.Contains(t, obs[0].Error, "jev=1.00 jev_adj=+20")
+
+	// 模板复用后本地 60 分（未到拦截线 70）放行；Jev +20 = 80 达到拦截线 → 记为 Jev 判定并计分
+	for i := 2; i <= 21; i++ {
+		d = f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(batchDistillBody(i), fmt.Sprintf("e-%d", i)))
+		require.Nil(t, d, "已放行的请求不追溯拦截")
+	}
+	flags := jevActionLogs(f, AntiDistillActionRiskJevFlag)
+	require.NotEmpty(t, flags)
+	require.Contains(t, flags[0].Error, "score=80")
+	require.True(t, flags[0].Flagged)
+	require.Positive(t, flags[0].ViolationCount)
+	require.Empty(t, jevActionLogs(f, AntiDistillActionRiskBlock))
+}
+
+// 拦截模式下 Jev 不可用时按本地分处理：不计分，只按观察线留记录。
+func TestAntiDistillJevFollowUpUnavailableKeepsLocalScore(t *testing.T) {
+	f, calls := jevTestFixture(t, 0, errors.New("boom"))
+	cfg := DefaultAntiDistillConfig()
+	cfg.Mode = AntiDistillModeEnforce
+	cfg.RiskObserveScore = 40
+	cfg.RiskBlockScore = 70
+	cfg.JevEnabled = true
+	cfg.JevMinScore = 20
+	cfg.JevPerTemplateLimit = 1000
+	_, err := f.svc.UpdateConfig(context.Background(), *cfg)
+	require.NoError(t, err)
+	for i := 1; i <= 21; i++ {
+		require.Nil(t, f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(batchDistillBody(i), fmt.Sprintf("u-%d", i))))
+	}
+	require.Positive(t, *calls)
+	obs := jevActionLogs(f, AntiDistillActionRiskObserve)
+	require.NotEmpty(t, obs)
+	require.Contains(t, obs[len(obs)-1].Error, "score=60")
+	require.NotContains(t, obs[len(obs)-1].Error, "jev=")
+	require.Empty(t, jevActionLogs(f, AntiDistillActionRiskJevFlag))
+}
+
+// 达到拦截线的请求同步拦截，不再调用 Jev。
+func TestAntiDistillJevSkippedWhenAlreadyBlocked(t *testing.T) {
+	f, calls := jevTestFixture(t, 1.0, nil)
+	cfg := DefaultAntiDistillConfig()
+	cfg.Mode = AntiDistillModeEnforce
+	cfg.RiskObserveScore = 20
+	cfg.RiskBlockScore = 20
+	cfg.JevEnabled = true
+	cfg.JevMinScore = 0
+	_, err := f.svc.UpdateConfig(context.Background(), *cfg)
+	require.NoError(t, err)
+	d := f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(batchDistillBody(1), "b-1"))
+	require.NotNil(t, d)
+	require.True(t, d.Blocked)
+	require.Zero(t, *calls)
+}
+
+// 密钥取自内容审计里的 TypeSafe 配置，不需要在账号管理里另建 TypeSafe 账号。
+func TestAntiDistillJevUsesContentModerationTypeSafeKey(t *testing.T) {
+	var gotAuth atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth.Store(r.Header.Get("Authorization"))
+		require.Equal(t, typesafe.SystemOnePath, r.URL.Path)
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		require.Equal(t, "jev-latest", body["model"])
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"jev-latest","answers":{"distill":{"type":"noul","noul":0.9}}}`))
+	}))
+	defer server.Close()
+
+	settings := &contentModerationTestSettingRepo{values: map[string]string{
+		SettingKeyContentModerationConfig: `{"engine":"openai","api_keys":["openai-key"],"typesafe":{"base_url":"` + server.URL + `","model":"jev-latest","api_keys":["ts-key"]}}`,
+	}}
+	cms := &ContentModerationService{settingRepo: settings, httpClient: server.Client()}
+	svc := NewAntiDistillService(settings, nil, nil, nil, nil, nil, nil, nil, nil, cms)
+	p, err := svc.defaultJevEvaluate(context.Background(), "[user]\nhello")
+	require.NoError(t, err)
+	require.InDelta(t, 0.9, p, 1e-9)
+	require.Equal(t, "Bearer ts-key", gotAuth.Load())
+	require.Equal(t, 1, cms.TypeSafeJevKeyCount(context.Background()))
+
+	settings.values[SettingKeyContentModerationConfig] = `{"engine":"openai","api_keys":["openai-key"]}`
+	require.Zero(t, cms.TypeSafeJevKeyCount(context.Background()))
+	_, err = svc.defaultJevEvaluate(context.Background(), "[user]\nhello")
+	require.ErrorIs(t, err, errAntiDistillJevUnavailable)
 }
 
 func TestBuildAntiDistillJevStateTruncates(t *testing.T) {

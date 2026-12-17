@@ -62,6 +62,13 @@ describe('antiDistillLog', () => {
     expect(view.reason).toContain('admin.antiDistill.reasons.jev{"prob":"0.91","adj":"+16"}')
   })
 
+  it('labels jev-flagged risk records as penalized, not blocked', () => {
+    const view = describeAntiDistillLog(row({ action: 'distill_risk_jev_flag', matched_keyword: 'request_risk', error: 'score=80 features=template_reuse tpl_distinct=30 dup=1 jev=1.00 jev_adj=+20', violation_count: 2 }), t)
+    expect(view.tone).toBe('warn')
+    expect(view.label).toBe('admin.antiDistill.actions.riskJevFlag')
+    expect(view.reason).toContain('admin.antiDistill.reasons.jev{"prob":"1.00","adj":"+20"}')
+  })
+
   it('parses match text, upstream message and fingerprint', () => {
     const parsed = parseAntiDistillDetail(`upstream_status=400 message=blocked as it seems to violate terms fingerprint=${fp}`)
     expect(parsed.fields.upstream_status).toBe('400')

@@ -127,10 +127,12 @@
               <div>
                 <p class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.antiDistill.sections.jev') }}</p>
                 <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.sections.jevHint') }}</p>
-                <p class="mt-1 text-xs" :class="(status?.jev_accounts || 0) > 0 ? 'text-green-600' : 'text-amber-600'" data-test="jev-status">
-                  {{ (status?.jev_accounts || 0) > 0
-                    ? t('admin.antiDistill.jevStatus.ready', { accounts: status?.jev_accounts || 0, used: status?.jev_used_24h || 0, limit: form.jev_daily_limit })
-                    : t('admin.antiDistill.jevStatus.noAccount') }}
+                <p class="mt-1 text-xs" :class="jevReady ? 'text-green-600' : 'text-amber-600'" data-test="jev-status">
+                  {{ (status?.jev_keys || 0) > 0
+                    ? t('admin.antiDistill.jevStatus.readyKeys', { keys: status?.jev_keys || 0, used: status?.jev_used_24h || 0, limit: form.jev_daily_limit })
+                    : (status?.jev_accounts || 0) > 0
+                      ? t('admin.antiDistill.jevStatus.ready', { accounts: status?.jev_accounts || 0, used: status?.jev_used_24h || 0, limit: form.jev_daily_limit })
+                      : t('admin.antiDistill.jevStatus.noAccount') }}
                 </p>
               </div>
               <Toggle v-model="form.jev_enabled" />
@@ -387,6 +389,8 @@ const riskFields: FieldDef[] = [
   { key: 'risk_template_min', label: 'admin.antiDistill.fields.riskTemplateMin', hint: 'admin.antiDistill.fields.riskTemplateMinHint', min: 2 },
   { key: 'risk_duplicate_min', label: 'admin.antiDistill.fields.riskDuplicateMin', min: 2 },
 ]
+const jevReady = computed(() => (status.value?.jev_keys || 0) > 0 || (status.value?.jev_accounts || 0) > 0)
+
 const jevFields: FieldDef[] = [
   { key: 'jev_min_score', label: 'admin.antiDistill.fields.jevMinScore', min: 0, max: 100 },
   { key: 'jev_max_score', label: 'admin.antiDistill.fields.jevMaxScore', min: 0, max: 100 },
