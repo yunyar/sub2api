@@ -18,7 +18,11 @@
         </div>
       </div>
 
-      <div v-if="status" class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div v-if="status" class="flex flex-wrap items-center justify-end gap-2" data-test="anti-distill-stats-range">
+        <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.stats.range') }}</span>
+        <div class="w-44"><Select v-model="statsRange" :options="statsRangeOptions" /></div>
+      </div>
+      <div v-if="status" class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <div class="card p-5">
           <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.stats.status') }}</p>
           <p class="mt-2 text-lg font-semibold" :class="status.config.enabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-500'">
@@ -29,14 +33,19 @@
         </div>
         <div class="card p-5">
           <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.stats.checked') }}</p>
-          <p class="mt-2 text-2xl font-semibold text-gray-900 dark:text-white">{{ status.checked }}</p>
-          <p class="text-xs text-gray-400">{{ t('admin.antiDistill.stats.sinceRestart') }}</p>
+          <p class="mt-2 text-2xl font-semibold text-gray-900 dark:text-white" data-test="stat-checked">{{ selectedStats.checked }}</p>
+          <p class="text-xs text-gray-400">{{ statsRangeLabel }}</p>
         </div>
-        <div class="card p-5">
+        <button type="button" class="card p-5 text-left transition hover:ring-2 hover:ring-red-200 dark:hover:ring-red-900/50" @click="filterRecords('distill_block')">
           <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.stats.blocked') }}</p>
-          <p class="mt-2 text-2xl font-semibold text-red-600 dark:text-red-400">{{ status.blocked }}</p>
-          <p class="text-xs text-gray-400">{{ t('admin.antiDistill.stats.sinceRestart') }}</p>
-        </div>
+          <p class="mt-2 text-2xl font-semibold text-red-600 dark:text-red-400" data-test="stat-blocked">{{ selectedStats.blocked }}</p>
+          <p class="text-xs text-gray-400">{{ statsRangeLabel }}</p>
+        </button>
+        <button type="button" class="card p-5 text-left transition hover:ring-2 hover:ring-indigo-200 dark:hover:ring-indigo-900/50" data-test="stat-jev-card" @click="filterRecords('distill_jev')">
+          <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.stats.jevReviewed') }}</p>
+          <p class="mt-2 text-2xl font-semibold text-indigo-600 dark:text-indigo-400" data-test="stat-jev">{{ selectedStats.jev_reviewed }}</p>
+          <p class="text-xs text-gray-400">{{ statsRangeLabel }}</p>
+        </button>
         <div class="card p-5">
           <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.stats.suspended') }}</p>
           <p class="mt-2 text-2xl font-semibold text-orange-600 dark:text-orange-400">{{ status.suspended.length }}</p>
@@ -144,6 +153,20 @@
                 <p v-if="field.hint" class="input-hint">{{ t(field.hint) }}</p>
               </div>
             </div>
+            <div class="grid grid-cols-1 gap-4 border-t border-gray-100 pt-3 dark:border-dark-700 sm:grid-cols-3" data-test="anti-distill-jev-penalty">
+              <div class="sm:col-span-2">
+                <label class="flex items-center justify-between gap-4 text-sm text-gray-700 dark:text-gray-300">
+                  <span>{{ t('admin.antiDistill.fields.jevPenaltyReview') }}</span>
+                  <Toggle v-model="form.jev_penalty_review" />
+                </label>
+                <p class="input-hint">{{ t('admin.antiDistill.fields.jevPenaltyReviewHint') }}</p>
+              </div>
+              <div>
+                <label class="input-label">{{ t('admin.antiDistill.fields.jevPenaltyMinProb') }}</label>
+                <input v-model.number="form.jev_penalty_min_prob" type="number" min="0" max="100" class="input" :disabled="!form.jev_penalty_review" />
+                <p class="input-hint">{{ t('admin.antiDistill.fields.jevPenaltyMinProbHint') }}</p>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -246,8 +269,11 @@
             <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.antiDistill.sections.records') }}</h2>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.sections.recordsHint') }}</p>
           </div>
-          <div class="flex items-center gap-2">
-            <input v-model="search" class="input w-64" :placeholder="t('admin.antiDistill.table.requestId')" @keyup.enter="loadRecords(1)" />
+          <div class="flex flex-wrap items-center gap-2" data-test="anti-distill-record-filters">
+            <div class="w-40"><Select v-model="recordType" :options="recordTypeOptions" @change="loadRecords(1)" /></div>
+            <input v-model="recordUser" class="input w-48" :placeholder="t('admin.antiDistill.filters.userPlaceholder')" data-test="record-user-filter" @keyup.enter="loadRecords(1)" />
+            <input v-model="search" class="input w-56" :placeholder="t('admin.antiDistill.table.requestId')" @keyup.enter="loadRecords(1)" />
+            <button type="button" class="btn btn-secondary whitespace-nowrap" data-test="record-filter-apply" @click="loadRecords(1)">{{ t('admin.antiDistill.filters.apply') }}</button>
             <router-link to="/admin/risk-control?result=distill" class="btn btn-secondary whitespace-nowrap">{{ t('admin.antiDistill.viewInAudit') }}</router-link>
           </div>
         </div>
@@ -358,6 +384,9 @@ const recordsPage = ref(1)
 const recordsPageSize = ref(20)
 const recordsTotal = ref(0)
 const search = ref('')
+const recordType = ref('distill')
+const recordUser = ref('')
+const statsRange = ref('today')
 const detailRow = ref<ContentModerationLog | null>(null)
 
 const toggleLabels: Record<BoolKey, string> = {
@@ -377,6 +406,7 @@ const toggleLabels: Record<BoolKey, string> = {
   exempt_admins: 'admin.antiDistill.fields.exemptAdmins',
   risk_enabled: 'admin.antiDistill.sections.risk',
   jev_enabled: 'admin.antiDistill.sections.jev',
+  jev_penalty_review: 'admin.antiDistill.fields.jevPenaltyReview',
 }
 
 const detectionToggles: BoolKey[] = ['enabled', 'block_invalid_params', 'prompt_rules_enabled', 'fingerprint_enabled']
@@ -464,6 +494,59 @@ const previewLines = computed(() => {
   }
 })
 
+const recordTypeOptions = computed<SelectOption[]>(() => [
+  { value: 'distill', label: t('admin.antiDistill.filters.all') },
+  { value: 'distill_observe', label: t('admin.antiDistill.filters.observe') },
+  { value: 'distill_block', label: t('admin.antiDistill.filters.block') },
+  { value: 'distill_jev', label: t('admin.antiDistill.filters.jev') },
+  { value: 'distill_points', label: t('admin.antiDistill.filters.points') },
+  { value: 'distill_penalty', label: t('admin.antiDistill.filters.penalty') },
+])
+
+const dailyStats = computed(() => status.value?.daily || [])
+
+const statsRangeOptions = computed<SelectOption[]>(() => {
+  const days = dailyStats.value
+  const options: SelectOption[] = days.map((d, i) => ({
+    value: d.date,
+    label: i === 0 ? t('admin.antiDistill.stats.today', { date: d.date }) : i === 1 ? t('admin.antiDistill.stats.yesterday', { date: d.date }) : d.date,
+  }))
+  if (options.length > 0) options[0] = { ...options[0], value: 'today' }
+  options.push({ value: 'week', label: t('admin.antiDistill.stats.last7Days') })
+  return options
+})
+
+const selectedStats = computed(() => {
+  const days = dailyStats.value
+  if (days.length === 0) {
+    return { checked: status.value?.checked || 0, blocked: status.value?.blocked || 0, jev_reviewed: status.value?.jev_reviewed || 0 }
+  }
+  if (statsRange.value === 'week') {
+    return days.reduce((acc, d) => ({ checked: acc.checked + d.checked, blocked: acc.blocked + d.blocked, jev_reviewed: acc.jev_reviewed + d.jev_reviewed }), { checked: 0, blocked: 0, jev_reviewed: 0 })
+  }
+  const day = statsRange.value === 'today' ? days[0] : days.find((d) => d.date === statsRange.value) || days[0]
+  return { checked: day.checked, blocked: day.blocked, jev_reviewed: day.jev_reviewed }
+})
+
+const statsRangeLabel = computed(() => {
+  if (dailyStats.value.length === 0) return t('admin.antiDistill.stats.sinceRestart')
+  if (statsRange.value === 'week') return t('admin.antiDistill.stats.last7Days')
+  return statsRange.value === 'today' ? t('admin.antiDistill.stats.todayShort') : statsRange.value
+})
+
+function recordUserParams(): { user_id?: number; user_email?: string } {
+  const raw = recordUser.value.trim()
+  if (!raw) return {}
+  const uid = raw.replace(/^uid[:：\s]*/i, '')
+  if (/^\d+$/.test(uid)) return { user_id: Number(uid) }
+  return { user_email: raw }
+}
+
+function filterRecords(type: string) {
+  recordType.value = type
+  loadRecords(1)
+}
+
 const describeCache = new WeakMap<ContentModerationLog, ReturnType<typeof describeAntiDistillLog>>()
 function describe(row: ContentModerationLog) {
   let v = describeCache.get(row)
@@ -494,10 +577,11 @@ async function loadRecords(page = recordsPage.value) {
   recordsLoading.value = true
   try {
     const result = await adminAPI.riskControl.listLogs({
-      result: 'distill',
+      result: recordType.value || 'distill',
       page,
       page_size: recordsPageSize.value,
       search: search.value.trim() || undefined,
+      ...recordUserParams(),
     })
     records.value = result.items
     recordsTotal.value = result.total

@@ -186,6 +186,15 @@ func (h *ContentModerationHandler) ListLogs(c *gin.Context) {
 		}
 		filter.GroupID = &groupID
 	}
+	if raw := strings.TrimSpace(c.Query("user_id")); raw != "" {
+		userID, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || userID <= 0 {
+			response.BadRequest(c, "Invalid user_id")
+			return
+		}
+		filter.UserID = &userID
+	}
+	filter.UserEmail = c.Query("user_email")
 	if raw := strings.TrimSpace(c.Query("from")); raw != "" {
 		t, _, err := parseContentModerationDate(raw)
 		if err != nil {

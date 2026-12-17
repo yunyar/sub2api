@@ -143,3 +143,15 @@ func TestAntiDistillStoreHistoryWindow(t *testing.T) {
 	n, _ = store.AddHistory(ctx, "email", 7, base.Add(2*time.Hour), time.Hour)
 	require.Equal(t, 1, n)
 }
+
+func TestAntiDistillStoreDailyStats(t *testing.T) {
+	store, server := newAntiDistillTestStore(t)
+	ctx := context.Background()
+	require.NoError(t, store.AddDailyStats(ctx, "2026-12-17", map[string]int64{"checked": 3, "blocked": 1, "jev_reviewed": 0}, 8*24*time.Hour))
+	require.NoError(t, store.AddDailyStats(ctx, "2026-12-17", map[string]int64{"checked": 2}, 8*24*time.Hour))
+	got, err := store.GetDailyStats(ctx, []string{"2026-12-17", "2026-12-16"})
+	require.NoError(t, err)
+	require.Equal(t, map[string]int64{"checked": 5, "blocked": 1}, got["2026-12-17"])
+	require.Empty(t, got["2026-12-16"])
+	require.Greater(t, server.TTL(antiDistillDailyStatsPrefix+"2026-12-17"), 7*24*time.Hour)
+}

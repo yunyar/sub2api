@@ -305,3 +305,54 @@ func (s *antiDistillStore) RiskCounters(ctx context.Context, scope, templateHash
 	}
 	return distinct, dup, nil
 }
+
+const antiDistillDailyStatsPrefix = "anti_distill:daily:" // HASH <yyyy-mm-dd>：checked/blocked/jev_reviewed 等每日累计
+
+// AddDailyStats 把一批计数累加到指定日期，并设置过期时间。
+func (s *antiDistillStore) AddDailyStats(ctx context.Context, day string, deltas map[string]int64, ttl time.Duration) error {
+	if err := s.ready(); err != nil {
+		return err
+	}
+	key := antiDistillDailyStatsPrefix + day
+	pipe := s.rdb.TxPipeline()
+	n := 0
+	for field, delta := range deltas {
+		if delta == 0 {
+			continue
+		}
+		pipe.HIncrBy(ctx, key, field, delta)
+		n++
+	}
+	if n == 0 {
+		return nil
+	}
+	pipe.Expire(ctx, key, ttl)
+	_, err := pipe.Exec(ctx)
+	return err
+}
+
+// GetDailyStats 读取多天的累计计数；没有数据的日期返回空 map。
+func (s *antiDistillStore) GetDailyStats(ctx context.Context, days []string) (map[string]map[string]int64, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	pipe := s.rdb.Pipeline()
+	cmds := make([]*redis.MapStringStringCmd, len(days))
+	for i, day := range days {
+		cmds[i] = pipe.HGetAll(ctx, antiDistillDailyStatsPrefix+day)
+	}
+	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
+		return nil, err
+	}
+	out := make(map[string]map[string]int64, len(days))
+	for i, day := range days {
+		row := map[string]int64{}
+		for field, raw := range cmds[i].Val() {
+			if v, err := strconv.ParseInt(raw, 10, 64); err == nil {
+				row[field] = v
+			}
+		}
+		out[day] = row
+	}
+	return out, nil
+}

@@ -58,6 +58,8 @@ const config = (): AntiDistillConfig => ({
   jev_adjust: 20,
   jev_daily_limit: 2000,
   jev_per_template_limit: 3,
+  jev_penalty_review: true,
+  jev_penalty_min_prob: 50,
   points_param: 1,
   points_prompt: 2,
   points_fingerprint: 2,
@@ -158,6 +160,44 @@ describe('AntiDistillView', () => {
     await wrapper.get('[data-test="anti-distill-records"] tbody tr').trigger('click')
     expect(wrapper.get('[data-test="anti-distill-request-id"]').text()).toBe('req-abc-123')
     expect(wrapper.get('[data-test="anti-distill-reason"]').text()).toContain('admin.antiDistill.reasons.promptMatched')
+  })
+
+  it('shows persisted daily stats including Jev reviews', async () => {
+    getStatus.mockResolvedValue({
+      config: config(),
+      checked: 3,
+      blocked: 1,
+      jev_reviewed: 0,
+      daily: [
+        { date: '2026-12-17', checked: 500, blocked: 12, jev_reviewed: 40 },
+        { date: '2026-12-16', checked: 800, blocked: 30, jev_reviewed: 60 },
+      ],
+      suspended: [],
+      store_ready: true,
+    })
+    const wrapper = mount(AntiDistillView, { global: { stubs } })
+    await flushPromises()
+    expect(wrapper.get('[data-test="stat-checked"]').text()).toBe('500')
+    expect(wrapper.get('[data-test="stat-blocked"]').text()).toBe('12')
+    expect(wrapper.get('[data-test="stat-jev"]').text()).toBe('40')
+
+    await wrapper.get('[data-test="stat-jev-card"]').trigger('click')
+    await flushPromises()
+    expect(listLogs).toHaveBeenLastCalledWith(expect.objectContaining({ result: 'distill_jev', page: 1 }))
+  })
+
+  it('filters records by user uid or email', async () => {
+    const wrapper = mount(AntiDistillView, { global: { stubs } })
+    await flushPromises()
+    await wrapper.get('[data-test="record-user-filter"]').setValue('374')
+    await wrapper.get('[data-test="record-filter-apply"]').trigger('click')
+    await flushPromises()
+    expect(listLogs).toHaveBeenLastCalledWith(expect.objectContaining({ user_id: 374, result: 'distill' }))
+
+    await wrapper.get('[data-test="record-user-filter"]').setValue('downstream@')
+    await wrapper.get('[data-test="record-filter-apply"]').trigger('click')
+    await flushPromises()
+    expect(listLogs).toHaveBeenLastCalledWith(expect.objectContaining({ user_email: 'downstream@' }))
   })
 
   it('shows the penalty plan and saves edited penalty settings', async () => {

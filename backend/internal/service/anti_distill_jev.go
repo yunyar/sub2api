@@ -121,7 +121,7 @@ func (s *AntiDistillService) jevReview(ctx context.Context, cfg *AntiDistillConf
 	if !s.jevQuotaAvailable(ctx, cfg, input.APIKeyID, f.TemplateHash) {
 		return score, ""
 	}
-	p, err := s.jevEvaluate(ctx, buildAntiDistillJevState(system, lastUser))
+	p, err := s.evaluateJev(ctx, buildAntiDistillJevState(system, lastUser))
 	if err != nil {
 		if !errors.Is(err, errAntiDistillJevUnavailable) {
 			slog.Warn("anti_distill.jev_failed", "request_id", input.RequestID, "error", err)
@@ -143,4 +143,57 @@ func (s *AntiDistillService) jevReview(ctx context.Context, cfg *AntiDistillConf
 // jevEligible 判断请求是否落在 Jev 复核区间。
 func (s *AntiDistillService) jevEligible(cfg *AntiDistillConfig, score int, lastUser string) bool {
 	return cfg.JevEnabled && s.jevEvaluate != nil && score >= cfg.JevMinScore && score <= cfg.JevMaxScore && strings.TrimSpace(lastUser) != ""
+}
+
+// evaluateJev 调用 Jev 并在成功时计入“已复核”统计。
+func (s *AntiDistillService) evaluateJev(ctx context.Context, state string) (float64, error) {
+	p, err := s.jevEvaluate(ctx, state)
+	if err == nil {
+		s.countJevReviewed()
+	}
+	return p, err
+}
+
+// jevPenaltyReview 在计违规积分前复核：命中规则的请求 100% 复核，不受日限额与模板抽查限制。
+// 返回实际计入的积分与附加到 detail 的说明；概率低于 JevPenaltyMinProb% 时不计分，Jev 不可用时按原积分。
+func (s *AntiDistillService) jevPenaltyReview(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, points int, system, lastUser string) (int, string) {
+	if points <= 0 || cfg.Mode != AntiDistillModeEnforce || !cfg.JevEnabled || !cfg.JevPenaltyReview || s.jevEvaluate == nil {
+		return points, ""
+	}
+	if strings.TrimSpace(lastUser) == "" && strings.TrimSpace(system) == "" {
+		return points, ""
+	}
+	if s.store != nil {
+		_, _ = s.store.AddHistory(ctx, antiDistillHistoryJev, 0, s.now(), 24*time.Hour)
+	}
+	p, err := s.evaluateJev(ctx, buildAntiDistillJevState(system, lastUser))
+	if err != nil {
+		if errors.Is(err, errAntiDistillJevUnavailable) {
+			return points, ""
+		}
+		slog.Warn("anti_distill.jev_penalty_failed", "request_id", input.RequestID, "error", err)
+		return points, " jev_penalty=error"
+	}
+	if p*100 < float64(cfg.JevPenaltyMinProb) {
+		return 0, fmt.Sprintf(" jev=%.2f jev_penalty=skip", p)
+	}
+	return points, fmt.Sprintf(" jev=%.2f jev_penalty=apply", p)
+}
+
+// recordPenaltyAsync 异步执行“扣分前 Jev 复核 + 记录”，不增加请求延迟。
+func (s *AntiDistillService) recordPenaltyAsync(cfg *AntiDistillConfig, input AntiDistillCheckInput, action, rule string, points int, detail, excerpt, system, lastUser string) {
+	input = stripAntiDistillBody(input)
+	s.goAsync(func(ctx context.Context) {
+		pts, note := s.jevPenaltyReview(ctx, cfg, input, points, system, lastUser)
+		s.record(ctx, cfg, input, action, rule, pts, prependAntiDistillNote(note, detail), excerpt)
+	})
+}
+
+// prependAntiDistillNote 把复核说明放在 detail 前面：match=、message= 会吞掉其后的全部文本。
+func prependAntiDistillNote(note, detail string) string {
+	note = strings.TrimSpace(note)
+	if note == "" {
+		return detail
+	}
+	return note + " " + detail
 }

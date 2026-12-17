@@ -114,7 +114,7 @@ func (s *AntiDistillService) checkTerminalBlock(rt *antiDistillRuntime, input An
 	if !ok {
 		return nil
 	}
-	s.blocked.Add(1)
+	s.countBlocked()
 	if s.shouldLogTerminalBlock(input.DeviceID, input.UserID) {
 		scope := "all"
 		if entry.UserID > 0 {

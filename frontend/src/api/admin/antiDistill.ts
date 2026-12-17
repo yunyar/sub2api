@@ -39,6 +39,8 @@ export interface AntiDistillConfig {
   jev_adjust: number
   jev_daily_limit: number
   jev_per_template_limit: number
+  jev_penalty_review: boolean
+  jev_penalty_min_prob: number
   points_param: number
   points_prompt: number
   points_fingerprint: number
@@ -77,10 +79,20 @@ export interface AntiDistillSuspension {
   points: number
 }
 
+export interface AntiDistillDailyStat {
+  date: string
+  checked: number
+  blocked: number
+  jev_reviewed: number
+}
+
 export interface AntiDistillStatus {
   config: AntiDistillConfig
   checked: number
   blocked: number
+  jev_reviewed?: number
+  /** 最近 7 天（今天在前）的累计计数，重启不清零 */
+  daily?: AntiDistillDailyStat[]
   suspended: AntiDistillSuspension[]
   store_ready: boolean
   jev_accounts?: number

@@ -170,8 +170,8 @@ func TestAntiDistillJevFollowUpUnavailableKeepsLocalScore(t *testing.T) {
 	require.Empty(t, jevActionLogs(f, AntiDistillActionRiskJevFlag))
 }
 
-// 达到拦截线的请求同步拦截，不再调用 Jev。
-func TestAntiDistillJevSkippedWhenAlreadyBlocked(t *testing.T) {
+// 风险分达到拦截线的请求同步拦截，不走灰区复核；扣分前 Jev 复核（100%，不受限额）。
+func TestAntiDistillJevPenaltyReviewOnRiskBlock(t *testing.T) {
 	f, calls := jevTestFixture(t, 1.0, nil)
 	cfg := DefaultAntiDistillConfig()
 	cfg.Mode = AntiDistillModeEnforce
@@ -179,12 +179,88 @@ func TestAntiDistillJevSkippedWhenAlreadyBlocked(t *testing.T) {
 	cfg.RiskBlockScore = 20
 	cfg.JevEnabled = true
 	cfg.JevMinScore = 0
+	cfg.JevDailyLimit = 1
+	cfg.JevPerTemplateLimit = 1
 	_, err := f.svc.UpdateConfig(context.Background(), *cfg)
 	require.NoError(t, err)
-	d := f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(batchDistillBody(1), "b-1"))
+	for i := 1; i <= 3; i++ {
+		d := f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(batchDistillBody(i), fmt.Sprintf("b-%d", i)))
+		require.NotNil(t, d)
+		require.True(t, d.Blocked)
+	}
+	require.Equal(t, 3, *calls, "规则命中的请求全部复核，不受日限额与模板抽查限制")
+	blocks := jevActionLogs(f, AntiDistillActionRiskBlock)
+	require.Len(t, blocks, 3)
+	require.True(t, strings.HasPrefix(blocks[0].Error, "jev=1.00 jev_penalty=apply "))
+	require.True(t, blocks[0].Flagged)
+	require.Positive(t, blocks[2].ViolationCount)
+}
+
+// 提示词规则命中：照常拦截，但 Jev 判定不像蒸馏时不计违规积分。
+func TestAntiDistillJevPenaltyReviewSkipsPoints(t *testing.T) {
+	f, calls := jevTestFixture(t, 0.1, nil)
+	cfg := DefaultAntiDistillConfig()
+	cfg.Mode = AntiDistillModeEnforce
+	cfg.JevEnabled = true
+	_, err := f.svc.UpdateConfig(context.Background(), *cfg)
+	require.NoError(t, err)
+	d := f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(antiDistillCoTBody, "p-1"))
 	require.NotNil(t, d)
-	require.True(t, d.Blocked)
-	require.Zero(t, *calls)
+	require.True(t, d.Blocked, "拦截不受复核影响")
+	require.Equal(t, 1, *calls)
+	logs := jevActionLogs(f, AntiDistillActionPromptBlock)
+	require.Len(t, logs, 1)
+	require.True(t, strings.HasPrefix(logs[0].Error, "jev=0.10 jev_penalty=skip rule="), logs[0].Error)
+	require.False(t, logs[0].Flagged)
+	require.Zero(t, logs[0].ViolationCount)
+	pts, err := f.store.AddPoints(context.Background(), 374, "", 0, f.svc.now(), cfg.pointsWindow())
+	require.NoError(t, err)
+	require.Zero(t, pts)
+}
+
+// 关闭扣分复核、Jev 不可用或出错时按原规则计分。
+func TestAntiDistillJevPenaltyReviewFallbacks(t *testing.T) {
+	cases := []struct {
+		name    string
+		review  bool
+		err     error
+		calls   int
+		prefix  string
+		flagged bool
+	}{
+		{name: "disabled", review: false, calls: 0, prefix: "rule=", flagged: true},
+		{name: "unavailable", review: true, err: errAntiDistillJevUnavailable, calls: 1, prefix: "rule=", flagged: true},
+		{name: "error", review: true, err: errors.New("boom"), calls: 1, prefix: "jev_penalty=error rule=", flagged: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, calls := jevTestFixture(t, 0.1, tc.err)
+			cfg := DefaultAntiDistillConfig()
+			cfg.Mode = AntiDistillModeEnforce
+			cfg.JevEnabled = true
+			cfg.JevPenaltyReview = tc.review
+			_, err := f.svc.UpdateConfig(context.Background(), *cfg)
+			require.NoError(t, err)
+			require.NotNil(t, f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(antiDistillCoTBody, "f-1")))
+			require.Equal(t, tc.calls, *calls)
+			logs := jevActionLogs(f, AntiDistillActionPromptBlock)
+			require.Len(t, logs, 1)
+			require.True(t, strings.HasPrefix(logs[0].Error, tc.prefix), logs[0].Error)
+			require.Equal(t, tc.flagged, logs[0].Flagged)
+		})
+	}
+}
+
+// 灰区复核后未达观察线的请求也留一条复核记录（不计分），便于在“复核”筛选里倒查。
+func TestAntiDistillJevReviewRecordedBelowObserve(t *testing.T) {
+	f, calls := jevTestFixture(t, 0.0, nil)
+	f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(batchDistillBody(1), "r-1"))
+	require.Equal(t, 1, *calls)
+	logs := jevActionLogs(f, AntiDistillActionJevReview)
+	require.Len(t, logs, 1)
+	require.Contains(t, logs[0].Error, "jev=0.00 jev_adj=-20")
+	require.False(t, logs[0].Flagged)
+	require.Equal(t, int64(1), f.svc.jevReviewed.Load())
 }
 
 // 密钥取自内容审计里的 TypeSafe 配置，不需要在账号管理里另建 TypeSafe 账号。

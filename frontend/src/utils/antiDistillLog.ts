@@ -76,6 +76,22 @@ function formatTime(value: string): string {
 }
 
 export function describeAntiDistillLog(row: ContentModerationLog, t: Translate): AntiDistillLogView {
+  const view = describeAntiDistillLogBase(row, t)
+  // 扣分前 Jev 复核结果（jev_penalty=apply/skip/error）附在原因后面
+  const f = parseAntiDistillDetail(row.error || '').fields
+  switch (f.jev_penalty) {
+    case 'skip':
+      return { ...view, reason: view.reason + t('admin.antiDistill.reasons.jevPenaltySkip', { prob: f.jev || '-' }) }
+    case 'apply':
+      return { ...view, reason: view.reason + t('admin.antiDistill.reasons.jevPenaltyApply', { prob: f.jev || '-' }) }
+    case 'error':
+      return { ...view, reason: view.reason + t('admin.antiDistill.reasons.jevPenaltyError') }
+    default:
+      return view
+  }
+}
+
+function describeAntiDistillLogBase(row: ContentModerationLog, t: Translate): AntiDistillLogView {
   const parsed = parseAntiDistillDetail(row.error || '')
   const rule = row.action === 'distill_penalty' ? '' : row.matched_keyword || ''
   const ruleKey = ruleKeys[rule]
@@ -107,8 +123,9 @@ export function describeAntiDistillLog(row: ContentModerationLog, t: Translate):
     }
     case 'distill_risk_observe':
     case 'distill_risk_jev_flag':
+    case 'distill_jev_review':
     case 'distill_risk_block': {
-      const observe = row.action === 'distill_risk_observe'
+      const observe = row.action === 'distill_risk_observe' || row.action === 'distill_jev_review'
       const jevFlag = row.action === 'distill_risk_jev_flag'
       const f = parsed.fields
       const features = (f.features || '')
@@ -119,7 +136,15 @@ export function describeAntiDistillLog(row: ContentModerationLog, t: Translate):
       return {
         ...base,
         tone: jevFlag ? 'warn' : observe ? 'observe' : 'block',
-        label: t(jevFlag ? 'admin.antiDistill.actions.riskJevFlag' : observe ? 'admin.antiDistill.actions.riskObserve' : 'admin.antiDistill.actions.riskBlock'),
+        label: t(
+          jevFlag
+            ? 'admin.antiDistill.actions.riskJevFlag'
+            : row.action === 'distill_jev_review'
+              ? 'admin.antiDistill.actions.jevReview'
+              : observe
+                ? 'admin.antiDistill.actions.riskObserve'
+                : 'admin.antiDistill.actions.riskBlock'
+        ),
         reason:
           t('admin.antiDistill.reasons.risk', { score: f.score || '-', features: features || '-' }) +
           (f.jev ? t('admin.antiDistill.reasons.jev', { prob: f.jev, adj: f.jev_adj || '0' }) : ''),

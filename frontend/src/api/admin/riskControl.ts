@@ -244,6 +244,8 @@ export interface ListContentModerationLogsParams {
   page_size?: number
   result?: string
   group_id?: number
+  user_id?: number
+  user_email?: string
   endpoint?: string
   search?: string
   from?: string

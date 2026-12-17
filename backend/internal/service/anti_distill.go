@@ -82,6 +82,11 @@ type AntiDistillConfig struct {
 	JevAdjust           int  `json:"jev_adjust"`
 	JevDailyLimit       int  `json:"jev_daily_limit"`
 	JevPerTemplateLimit int  `json:"jev_per_template_limit"`
+	// JevPenaltyReview 开启后，命中提示词规则、指纹重放、风险分拦截或上游拒答、准备计违规积分的请求
+	// 全部（不受日限额与模板抽查限制）先交给 Jev 复核：概率低于 JevPenaltyMinProb% 时只记录不计分。
+	// 拦截本身不受影响；Jev 不可用时按原规则计分。
+	JevPenaltyReview  bool `json:"jev_penalty_review"`
+	JevPenaltyMinProb int  `json:"jev_penalty_min_prob"`
 
 	// 积分：每类命中加多少分，以及累计窗口（小时）。
 	PointsParam           int `json:"points_param"`
@@ -151,6 +156,8 @@ func DefaultAntiDistillConfig() *AntiDistillConfig {
 		JevAdjust:              20,
 		JevDailyLimit:          2000,
 		JevPerTemplateLimit:    3,
+		JevPenaltyReview:       true,
+		JevPenaltyMinProb:      50,
 		PointsParam:            1,
 		PointsPrompt:           2,
 		PointsFingerprint:      2,
@@ -217,6 +224,7 @@ func (cfg *AntiDistillConfig) normalize() {
 	clampAntiDistillInt(&cfg.JevAdjust, 0, 50)
 	clampAntiDistillInt(&cfg.JevDailyLimit, 1, 1000000)
 	clampAntiDistillInt(&cfg.JevPerTemplateLimit, 1, 1000)
+	clampAntiDistillInt(&cfg.JevPenaltyMinProb, 0, 100)
 	cfg.ExemptUserIDs = normalizeInt64IDs(cfg.ExemptUserIDs)
 	if cfg.FingerprintTTLDays <= 0 {
 		cfg.FingerprintTTLDays = def.FingerprintTTLDays
@@ -410,6 +418,8 @@ type antiDistillRequestState struct {
 	input       AntiDistillCheckInput
 	fingerprint string
 	excerpt     string
+	// system 是截断后的 system 文本，上游拒答时用于扣分前 Jev 复核。
+	system string
 }
 
 type antiDistillRuntime struct {
@@ -444,8 +454,11 @@ type AntiDistillService struct {
 	// goAsync 执行副作用（落日志、积分、邮件、暂停、扣款），测试中替换为同步执行。
 	goAsync func(func(context.Context))
 
-	checked atomic.Int64
-	blocked atomic.Int64
+	checked     atomic.Int64
+	blocked     atomic.Int64
+	jevReviewed atomic.Int64
+	// stats 缓存尚未写入 Redis 的每日计数增量。
+	stats antiDistillStatsBuffer
 }
 
 func NewAntiDistillService(
@@ -599,14 +612,14 @@ func (s *AntiDistillService) Check(ctx context.Context, c *gin.Context, input An
 		return nil
 	}
 	cfg := rt.cfg
-	s.checked.Add(1)
+	s.countChecked()
 
 	// ① 暂停中的用户直接拒绝（不计分、不落日志，避免刷屏）
 	if input.UserID > 0 && s.store != nil {
 		if until, ok, err := s.store.GetSuspension(ctx, input.UserID); err == nil && ok {
 			remaining := until.Sub(s.now())
 			if remaining > 0 {
-				s.blocked.Add(1)
+				s.countBlocked()
 				minutes := int((remaining + time.Minute - 1) / time.Minute)
 				return &AntiDistillDecision{
 					Blocked: true, StatusCode: http.StatusTooManyRequests, ErrorType: "rate_limit_error",
@@ -622,6 +635,7 @@ func (s *AntiDistillService) Check(ctx context.Context, c *gin.Context, input An
 	if c != nil {
 		c.Set(antiDistillRequestStateCtxKey, &antiDistillRequestState{
 			svc: s, input: stripAntiDistillBody(input), fingerprint: fingerprint, excerpt: trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes),
+			system: trimAntiDistillRunes(system, antiDistillJevSystemRunes),
 		})
 	}
 
@@ -635,7 +649,7 @@ func (s *AntiDistillService) Check(ctx context.Context, c *gin.Context, input An
 				points = cfg.PointsParam
 			}
 			s.recordAsync(cfg, input, AntiDistillActionParamBlock, finding.Rule, points, finding.Detail, trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes))
-			s.blocked.Add(1)
+			s.countBlocked()
 			return &AntiDistillDecision{Blocked: true, StatusCode: http.StatusBadRequest, ErrorType: "invalid_request_error", Message: finding.ClientMessage, Rule: finding.Rule}
 		}
 	}
@@ -646,8 +660,8 @@ func (s *AntiDistillService) Check(ctx context.Context, c *gin.Context, input An
 	if cfg.FingerprintEnabled && fingerprint != "" && s.store != nil {
 		if hit, err := s.store.HasFingerprint(ctx, fingerprint); err == nil && hit {
 			if enforce {
-				s.recordAsync(cfg, input, AntiDistillActionFingerprintBlock, AntiDistillRuleFingerprint, cfg.PointsFingerprint, "fingerprint="+fingerprint, trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes))
-				s.blocked.Add(1)
+				s.recordPenaltyAsync(cfg, input, AntiDistillActionFingerprintBlock, AntiDistillRuleFingerprint, cfg.PointsFingerprint, "fingerprint="+fingerprint, trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes), system, lastUser)
+				s.countBlocked()
 				return &AntiDistillDecision{Blocked: true, StatusCode: http.StatusForbidden, ErrorType: "permission_error", Message: cfg.BlockMessage, Rule: AntiDistillRuleFingerprint, Fingerprint: fingerprint}
 			}
 			s.recordAsync(cfg, input, AntiDistillActionPromptObserve, AntiDistillRuleFingerprint, 0, "fingerprint="+fingerprint, trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes))
@@ -664,8 +678,8 @@ func (s *AntiDistillService) Check(ctx context.Context, c *gin.Context, input An
 			detail := "rule=" + finding.Rule + " match=" + finding.Match
 			excerpt := trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes)
 			if enforce {
-				s.recordAsync(cfg, input, AntiDistillActionPromptBlock, finding.Rule, cfg.PointsPrompt, detail, excerpt)
-				s.blocked.Add(1)
+				s.recordPenaltyAsync(cfg, input, AntiDistillActionPromptBlock, finding.Rule, cfg.PointsPrompt, detail, excerpt, system, lastUser)
+				s.countBlocked()
 				return &AntiDistillDecision{Blocked: true, StatusCode: http.StatusForbidden, ErrorType: "permission_error", Message: cfg.BlockMessage, Rule: finding.Rule}
 			}
 			s.recordAsync(cfg, input, AntiDistillActionPromptObserve, finding.Rule, 0, detail, excerpt)
@@ -734,7 +748,8 @@ func (s *AntiDistillService) RecordUpstreamRefusal(state *antiDistillRequestStat
 				slog.Warn("anti_distill.add_fingerprint_failed", "error", err)
 			}
 		}
-		s.record(ctx, cfg, input, AntiDistillActionUpstreamRefusal, AntiDistillRuleUpstreamRefusal, cfg.PointsUpstreamRefusal, detail, state.excerpt)
+		pts, note := s.jevPenaltyReview(ctx, cfg, input, cfg.PointsUpstreamRefusal, state.system, state.excerpt)
+		s.record(ctx, cfg, input, AntiDistillActionUpstreamRefusal, AntiDistillRuleUpstreamRefusal, pts, prependAntiDistillNote(note, detail), state.excerpt)
 	})
 }
 
@@ -1107,9 +1122,13 @@ func buildAntiDistillEmail(site, level string, input AntiDistillCheckInput, tota
 // ---------- 管理接口 ----------
 
 type AntiDistillStatus struct {
-	Config     *AntiDistillConfig      `json:"config"`
-	Checked    int64                   `json:"checked"`
-	Blocked    int64                   `json:"blocked"`
+	Config  *AntiDistillConfig `json:"config"`
+	Checked int64              `json:"checked"`
+	Blocked int64              `json:"blocked"`
+	// JevReviewed 是本次启动以来 Jev 成功复核的请求数。
+	JevReviewed int64 `json:"jev_reviewed"`
+	// Daily 是最近 7 天（今天在前）的累计计数，重启不清零。
+	Daily      []AntiDistillDailyStat  `json:"daily"`
 	Suspended  []AntiDistillSuspension `json:"suspended"`
 	StoreReady bool                    `json:"store_ready"`
 	// JevKeys 是内容审计里配置的 TypeSafe 密钥数（Jev 复核优先使用）。
@@ -1126,7 +1145,8 @@ func (s *AntiDistillService) Status(ctx context.Context) (*AntiDistillStatus, er
 	if err != nil {
 		return nil, err
 	}
-	out := &AntiDistillStatus{Config: cfg, Checked: s.checked.Load(), Blocked: s.blocked.Load(), StoreReady: s.store != nil, Suspended: []AntiDistillSuspension{}}
+	out := &AntiDistillStatus{Config: cfg, Checked: s.checked.Load(), Blocked: s.blocked.Load(), JevReviewed: s.jevReviewed.Load(), StoreReady: s.store != nil, Suspended: []AntiDistillSuspension{}}
+	out.Daily = s.dailyStats(ctx)
 	if s.contentModeration != nil {
 		out.JevKeys = s.contentModeration.TypeSafeJevKeyCount(ctx)
 	}

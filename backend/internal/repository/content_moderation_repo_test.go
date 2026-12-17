@@ -87,6 +87,28 @@ func TestBuildContentModerationLogWhere_AntiDistillFilterAndExclusions(t *testin
 	require.Contains(t, strings.Join(where, " AND "), "l.mode <> 'anti_distill'")
 }
 
+func TestBuildContentModerationLogWhere_AntiDistillTypeAndUserFilters(t *testing.T) {
+	cases := map[string]string{
+		"distill_observe": `l.action LIKE 'distill\_%\_observe'`,
+		"distill_block":   `l.action LIKE 'distill\_%\_block'`,
+		"distill_jev":     "l.error LIKE '%jev=%'",
+		"distill_points":  "l.flagged = TRUE",
+		"distill_penalty": "l.action = 'distill_penalty'",
+	}
+	for result, expr := range cases {
+		where, _ := buildContentModerationLogWhere(service.ContentModerationLogFilter{Result: result})
+		joined := strings.Join(where, " AND ")
+		require.Contains(t, joined, "l.mode = 'anti_distill'", result)
+		require.Contains(t, joined, expr, result)
+	}
+	uid := int64(374)
+	where, args := buildContentModerationLogWhere(service.ContentModerationLogFilter{Result: "distill", UserID: &uid, UserEmail: " down@ "})
+	joined := strings.Join(where, " AND ")
+	require.Contains(t, joined, "l.user_id = $1")
+	require.Contains(t, joined, "l.user_email ILIKE $2")
+	require.Equal(t, []any{int64(374), "%down@%"}, args)
+}
+
 func TestContentModerationRepositoryCountFlaggedByUserSince_ExcludesAntiDistill(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)

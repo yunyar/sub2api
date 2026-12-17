@@ -69,6 +69,17 @@ describe('antiDistillLog', () => {
     expect(view.reason).toContain('admin.antiDistill.reasons.jev{"prob":"1.00","adj":"+20"}')
   })
 
+  it('appends jev penalty review results without breaking match parsing', () => {
+    const skip = describeAntiDistillLog(row({ error: 'jev=0.12 jev_penalty=skip rule=prompt_cot_extraction match=hidden chain-of-thought', violation_count: 0 }), t)
+    expect(skip.matched).toBe('hidden chain-of-thought')
+    expect(skip.reason).toContain('admin.antiDistill.reasons.jevPenaltySkip{"prob":"0.12"}')
+    const apply = describeAntiDistillLog(row({ error: 'jev=0.91 jev_penalty=apply rule=prompt_cot_extraction match=x' }), t)
+    expect(apply.reason).toContain('admin.antiDistill.reasons.jevPenaltyApply{"prob":"0.91"}')
+    const review = describeAntiDistillLog(row({ action: 'distill_jev_review', matched_keyword: 'request_risk', error: 'score=5 features=single_turn tpl_distinct=1 dup=1 jev=0.00 jev_adj=-20' }), t)
+    expect(review.label).toBe('admin.antiDistill.actions.jevReview')
+    expect(review.tone).toBe('observe')
+  })
+
   it('parses match text, upstream message and fingerprint', () => {
     const parsed = parseAntiDistillDetail(`upstream_status=400 message=blocked as it seems to violate terms fingerprint=${fp}`)
     expect(parsed.fields.upstream_status).toBe('400')

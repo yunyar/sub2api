@@ -429,6 +429,7 @@ type ContentModerationLogFilter struct {
 	Result     string
 	GroupID    *int64
 	UserID     *int64
+	UserEmail  string
 	Endpoint   string
 	Search     string
 	From       *time.Time

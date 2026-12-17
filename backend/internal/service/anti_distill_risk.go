@@ -24,7 +24,9 @@ const (
 	AntiDistillActionRiskBlock   = "distill_risk_block"
 	// AntiDistillActionRiskJevFlag 是拦截模式下请求已按本地分放行、后台 Jev 复核后达到拦截线：
 	// 只记录并计违规积分，不追溯拦截。
-	AntiDistillActionRiskJevFlag   = "distill_risk_jev_flag"
+	AntiDistillActionRiskJevFlag = "distill_risk_jev_flag"
+	// AntiDistillActionJevReview 是 Jev 复核过、但调整后未达观察线的请求：只留复核记录，不计分。
+	AntiDistillActionJevReview     = "distill_jev_review"
 	antiDistillRiskSystemMinRunes  = 40
 	antiDistillRiskPromptMinRunes  = 200
 	antiDistillRiskPrefixRunes     = 100
@@ -183,6 +185,11 @@ func (s *AntiDistillService) finishRisk(ctx context.Context, cfg *AntiDistillCon
 		return nil
 	}
 	if score < cfg.RiskObserveScore {
+		if jevNote != "" {
+			in := stripAntiDistillBody(input)
+			in.riskScore = score
+			s.recordAsync(cfg, in, AntiDistillActionJevReview, AntiDistillRuleRequestRisk, 0, antiDistillRiskDetail(score, hits, distinct, dup)+jevNote, trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes))
+		}
 		return nil
 	}
 	detail := antiDistillRiskDetail(score, hits, distinct, dup) + jevNote
@@ -190,8 +197,8 @@ func (s *AntiDistillService) finishRisk(ctx context.Context, cfg *AntiDistillCon
 	input.Body = nil
 	input.riskScore = score
 	if cfg.Mode == AntiDistillModeEnforce && cfg.RiskBlockScore > 0 && score >= cfg.RiskBlockScore {
-		s.recordAsync(cfg, input, AntiDistillActionRiskBlock, AntiDistillRuleRequestRisk, cfg.PointsRisk, detail, excerpt)
-		s.blocked.Add(1)
+		s.recordPenaltyAsync(cfg, input, AntiDistillActionRiskBlock, AntiDistillRuleRequestRisk, cfg.PointsRisk, detail, excerpt, system, lastUser)
+		s.countBlocked()
 		return &AntiDistillDecision{Blocked: true, StatusCode: http.StatusForbidden, ErrorType: "permission_error", Message: cfg.BlockMessage, Rule: AntiDistillRuleRequestRisk}
 	}
 	s.recordAsync(cfg, input, AntiDistillActionRiskObserve, AntiDistillRuleRequestRisk, 0, detail, excerpt)
@@ -203,6 +210,10 @@ func (s *AntiDistillService) finishRisk(ctx context.Context, cfg *AntiDistillCon
 func (s *AntiDistillService) jevFollowUp(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, f antiDistillRiskFeatures, system, lastUser string, score int, hits []string, distinct, dup int64) {
 	adjusted, note := s.jevReview(ctx, cfg, input, f, system, lastUser, score)
 	if adjusted < cfg.RiskObserveScore {
+		if note != "" {
+			input.riskScore = adjusted
+			s.record(ctx, cfg, input, AntiDistillActionJevReview, AntiDistillRuleRequestRisk, 0, antiDistillRiskDetail(adjusted, hits, distinct, dup)+note, trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes))
+		}
 		return
 	}
 	detail := antiDistillRiskDetail(adjusted, hits, distinct, dup) + note

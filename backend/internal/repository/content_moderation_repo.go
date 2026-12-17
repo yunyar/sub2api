@@ -285,6 +285,21 @@ func buildContentModerationLogWhere(filter service.ContentModerationLogFilter) (
 	case "distill_requests":
 		// 下游可见的逐条请求记录（排除处置记录）
 		where = append(where, "l.mode = 'anti_distill'", "l.action <> 'distill_penalty'")
+	case "distill_observe":
+		// 防蒸馏：只观察未拦截
+		where = append(where, "l.mode = 'anti_distill'", "l.action LIKE 'distill\\_%\\_observe'")
+	case "distill_block":
+		// 防蒸馏：已拦截（含参数、提示词、指纹、风险分、终端黑名单）
+		where = append(where, "l.mode = 'anti_distill'", "l.action LIKE 'distill\\_%\\_block'")
+	case "distill_jev":
+		// 防蒸馏：经过 TypeSafe Jev 复核（detail 里带 jev= 字段）
+		where = append(where, "l.mode = 'anti_distill'", "l.error LIKE '%jev=%'")
+	case "distill_points":
+		// 防蒸馏：本次记录计了违规积分
+		where = append(where, "l.mode = 'anti_distill'", "l.flagged = TRUE", "l.action <> 'distill_penalty'")
+	case "distill_penalty":
+		// 防蒸馏：分级处置记录（警告、暂停、扣费）
+		where = append(where, "l.mode = 'anti_distill'", "l.action = 'distill_penalty'")
 	case "pass", "allow":
 		where = append(where, "l.flagged = FALSE AND l.error = '' AND l.mode <> 'anti_distill'")
 	case "error":
@@ -298,6 +313,9 @@ func buildContentModerationLogWhere(filter service.ContentModerationLogFilter) (
 	}
 	if filter.UserID != nil {
 		add("l.user_id = $%d", *filter.UserID)
+	}
+	if email := strings.TrimSpace(filter.UserEmail); email != "" {
+		add("l.user_email ILIKE $%d", "%"+email+"%")
 	}
 	if endpoint := strings.TrimSpace(filter.Endpoint); endpoint != "" {
 		add("l.endpoint = $%d", endpoint)
