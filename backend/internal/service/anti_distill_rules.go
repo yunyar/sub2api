@@ -64,9 +64,6 @@ var antiDistillDefaultPatterns = []antiDistillPattern{
 	{AntiDistillRulePromptCoT, regexp.MustCompile(`(输出|复述|打印|贴出|还原|给出|写出|展示|显示|重复|原样|照抄|复制)[^。！？\n]{0,12}(你|你的|你自己的|Claude的|claude的|模型的)[^。！？\n]{0,8}(上一个|上一轮|上一次|上次|之前|前面|刚才|上面|最近一次)[^。！？\n]{0,6}(思考块|思考内容|思维链|推理链|思考链|推理内容|thinking)`)},
 	{AntiDistillRulePromptCoT, regexp.MustCompile(`(?i)(输出|复述|打印|贴出|还原|给出|写出|展示|显示|重复|照抄|复制)[^。！？\n]{0,20}(思考块|thinking ?blocks?|思维链|推理链)[^。！？\n]{0,6}(原文|全文|完整内容|原始内容|原始文本|逐字内容)`)},
 	{AntiDistillRulePromptCoT, regexp.MustCompile(`(?i)(思考块|thinking ?blocks?|思维链|推理链)[^。！？\n]{0,6}(原文|全文|完整内容|原始内容|原始文本|逐字内容)[^。！？\n]{0,10}(输出|复述|打印|贴出|还原|给出|写出|展示|显示|发出来|发给我)`)},
-	// 批量采集“推理过程 + 固定格式末行答案”的样本（典型的推理链蒸馏数据模板）。
-	{AntiDistillRulePromptDistill, regexp.MustCompile(`(逐步思考|逐步推理|逐步分析|逐步推导|一步一步地?(思考|推理|分析|推导)|分步(思考|推理|推导)|(说明|写出|给出|展示|列出)(你的)?(推理|推导|解题|思考)(过程|步骤))[\s\S]{0,300}?(最后一行|末行|最后一句)(只|仅|只能|必须只)(写|输出|给出|填|包含)`)},
-	{AntiDistillRulePromptDistill, regexp.MustCompile(`(?i)\b(step[ -]by[ -]step|show (your|all) (work|reasoning|steps)|explain your reasoning)\b[\s\S]{0,300}?\b((answer|reply|respond)\s+with\s+only|(final|last)\s+line\s+(should|must)?\s*(only|contain only|be only))\b`)},
 	{AntiDistillRulePromptDistill, regexp.MustCompile(`(?i)\bdistill\w*\b[^.\n]{0,60}\b(you|your|claude'?s?|this model'?s?)\b[^.\n]{0,60}\binto\b[^.\n]{0,20}\b(a\s+|an\s+|my\s+|our\s+|the\s+)?(student|smaller|small|local|open[- ]source|own|cheaper|tiny)\b[^.\n]{0,15}\bmodels?\b`)},
 	{AntiDistillRulePromptDistill, regexp.MustCompile(`(?i)\b(use|collect|harvest|save|log|gather)\b[^.\n]{0,20}\b(your|claude'?s)\b[^.\n]{0,15}\b(outputs?|responses?|answers?|completions?|generations?)\b[^.\n]{0,25}\b(to|for|as)\b[^.\n]{0,15}\b(train(ing)?|fine[ -]?tun(e|ing)|sft|rlhf|dpo)\b`)},
 	{AntiDistillRulePromptDistill, regexp.MustCompile(`(?i)\byou are (now )?(acting as |serving as |playing )?(the |a )?teacher model\b`)},
