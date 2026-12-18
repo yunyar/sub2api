@@ -49,6 +49,8 @@ func SetClaudeCodeClientContext(c *gin.Context, body []byte, parsedReq *service.
 		return
 	}
 	ua := c.GetHeader("User-Agent")
+	// 客户端系统与入口供账号级客户端要求在选号时使用
+	c.Request = c.Request.WithContext(service.WithClaudeClientProfile(c.Request.Context(), service.ParseClaudeClientProfile(c.Request.Header)))
 	// Fast path：非 Claude CLI UA 直接判定 false，避免热路径二次 JSON 反序列化。
 	if !claudeCodeValidator.ValidateUserAgent(ua) {
 		ctx := service.SetClaudeCodeClient(c.Request.Context(), false)

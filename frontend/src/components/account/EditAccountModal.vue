@@ -2437,6 +2437,11 @@
         </div>
       </div>
 
+      <AnthropicClientRestrictionSettings
+        v-if="account?.platform === 'anthropic' && account?.type === 'apikey'"
+        v-model="clientRestriction"
+      />
+
       <!-- Anthropic API Key 自动透传开关 -->
       <div
         v-if="account?.platform === 'anthropic' && account?.type === 'apikey'"
@@ -3613,6 +3618,8 @@ import {
 } from '@/components/account/openaiImageSizeTiers'
 import Toggle from '@/components/common/Toggle.vue'
 import AutoPauseProbeSettings from './AutoPauseProbeSettings.vue'
+import AnthropicClientRestrictionSettings from './clientRestriction/AnthropicClientRestrictionSettings.vue'
+import { applyClientRestriction, defaultClientRestriction, isValidClientVersion, readClientRestriction, type ClientRestrictionState } from './clientRestriction/clientRestriction'
 import { applyAutoPauseProbeForm, defaultAutoPauseProbeForm, loadAutoPauseProbeForm, type AutoPauseProbeForm } from './autoPauseProbe'
 import Icon from '@/components/icons/Icon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
@@ -4423,6 +4430,7 @@ const anthropicPassthroughEnabled = ref(false)
 const allowNonstandardThinkingDisplay = ref(true)
 const anthropicAPIKeyAuthScheme = ref<AnthropicAPIKeyAuthScheme>('x_api_key')
 const webSearchEmulationMode = ref('default')
+const clientRestriction = ref<ClientRestrictionState>(defaultClientRestriction())
 const webSearchGlobalEnabled = ref(false)
 const {
   globalEnabled: quotaNotifyGlobalEnabled,
@@ -4943,6 +4951,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexFingerprintMode.value = 'off'
   codexImageToolMode.value = 'inherit'
   anthropicPassthroughEnabled.value = false
+  clientRestriction.value = defaultClientRestriction()
   anthropicAPIKeyAuthScheme.value = 'x_api_key'
   allowNonstandardThinkingDisplay.value = true
   webSearchEmulationMode.value = 'default'
@@ -5010,6 +5019,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   }
   if (newAccount.platform === 'anthropic' && newAccount.type === 'apikey') {
     anthropicPassthroughEnabled.value = extra?.anthropic_passthrough === true
+    clientRestriction.value = readClientRestriction(extra as Record<string, unknown> | undefined)
     allowNonstandardThinkingDisplay.value = extra?.block_nonstandard_thinking_display !== true
     anthropicAPIKeyAuthScheme.value = extra?.anthropic_apikey_auth_scheme === 'authorization_bearer'
       ? 'authorization_bearer'
@@ -5959,6 +5969,15 @@ const handleSubmit = async () => {
     return
   }
   if (
+    props.account.platform === 'anthropic' &&
+    props.account.type === 'apikey' &&
+    clientRestriction.value.enabled &&
+    !isValidClientVersion(clientRestriction.value.minVersion)
+  ) {
+    appStore.showError(t('admin.accounts.clientRestriction.minVersionInvalid'))
+    return
+  }
+  if (
     props.account.platform === 'openai' &&
     props.account.type === 'oauth' &&
     !isSparkShadow.value &&
@@ -6547,7 +6566,7 @@ const handleSubmit = async () => {
       } else {
         newExtra.web_search_emulation = webSearchEmulationMode.value
       }
-      updatePayload.extra = newExtra
+      updatePayload.extra = applyClientRestriction(newExtra, clientRestriction.value)
     }
 
     // For OpenAI OAuth/SetupToken/API Key accounts, handle passthrough mode in extra

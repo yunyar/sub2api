@@ -487,6 +487,10 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			return nil, upstreamBalanceFailover(ctx, account.ID, resp, respBody)
 		}
 
+		if failoverErr := s.upstreamClientRestrictionFailover(c, account, resp, safeUpstreamURL(upstreamReq.URL.String()), false); failoverErr != nil {
+			return nil, failoverErr
+		}
+
 		if resp.StatusCode == http.StatusUnauthorized && !retriedRotatedToken &&
 			attempt < maxRetryAttempts && time.Since(retryStart) < maxRetryElapsed {
 			if rotatedToken := s.rotatedClaudeAccessToken(ctx, account, token); rotatedToken != "" {

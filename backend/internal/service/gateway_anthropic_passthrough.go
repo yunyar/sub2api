@@ -128,6 +128,10 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 			return nil, upstreamBalanceFailover(ctx, account.ID, resp, respBody)
 		}
 
+		if failoverErr := s.upstreamClientRestrictionFailover(c, account, resp, safeUpstreamURL(upstreamReq.URL.String()), true); failoverErr != nil {
+			return nil, failoverErr
+		}
+
 		// 透传分支禁止 400 请求体降级重试（该重试会改写请求体）
 		if resp.StatusCode >= 400 && resp.StatusCode != 400 && s.shouldRetryUpstreamError(account, resp.StatusCode) {
 			if attempt < maxRetryAttempts {

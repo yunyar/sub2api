@@ -1328,7 +1328,8 @@ func (s *GatewayService) isAccountSchedulableForModelSelection(ctx context.Conte
 	if account == nil {
 		return false
 	}
-	return account.IsSchedulableForModelWithContext(ctx, requestedModel)
+	// 账号级客户端要求（仅 Claude Code / 最低版本 / 系统 / 入口）：不符合的请求不选该账号
+	return account.IsSchedulableForModelWithContext(ctx, requestedModel) && account.MatchesClientRestriction(ctx)
 }
 
 // isAccountInGroup checks if the account belongs to the specified group.

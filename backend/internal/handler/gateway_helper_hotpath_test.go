@@ -228,6 +228,21 @@ func TestSetClaudeCodeClientContext_FastPathAndStrictPath(t *testing.T) {
 	})
 }
 
+func TestSetClaudeCodeClientContext_SetsClientProfile(t *testing.T) {
+	for _, ua := range []string{"claude-cli/2.1.352 (external, sdk-ts, agent-sdk/0.3.352)", "Anthropic/Go 1.46.0"} {
+		c, _ := newHelperTestContext(http.MethodPost, "/v1/messages")
+		c.Request.Header.Set("User-Agent", ua)
+		c.Request.Header.Set("X-Stainless-Os", "Windows")
+		SetClaudeCodeClientContext(c, []byte(`{"model":"x"}`), nil)
+		profile := service.ClaudeClientProfileFromContext(c.Request.Context())
+		require.Equal(t, "windows", profile.OS, ua)
+	}
+	c, _ := newHelperTestContext(http.MethodPost, "/v1/messages")
+	c.Request.Header.Set("User-Agent", "claude-cli/2.1.352 (external, sdk-ts, agent-sdk/0.3.352)")
+	SetClaudeCodeClientContext(c, []byte(`{"model":"x"}`), nil)
+	require.Equal(t, "sdk-ts", service.ClaudeClientProfileFromContext(c.Request.Context()).Entrypoint)
+}
+
 func TestSetClaudeCodeClientContext_ReuseParsedRequest(t *testing.T) {
 	t.Run("reuse parsed request without body unmarshal", func(t *testing.T) {
 		c, _ := newHelperTestContext(http.MethodPost, "/v1/messages")

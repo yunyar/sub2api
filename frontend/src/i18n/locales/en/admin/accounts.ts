@@ -862,6 +862,20 @@ export default {
         fileReadFailed: 'Failed to read the selected file',
         noResponseBody: 'No response body from server'
       },
+      clientRestriction: {
+        title: 'Client requirements (route before selection)',
+        desc: 'Enable when the upstream pool only accepts certain clients. Requests that do not match skip this account during selection and go to other accounts in the group, instead of hitting the upstream and failing over.',
+        claudeCodeOnly: 'Claude Code clients only',
+        minVersion: 'Minimum Claude Code version',
+        minVersionHint: 'Leave empty for no limit; requests below this version (or with an unknown version) will not select this account, e.g. 2.1.330',
+        minVersionInvalid: 'Version must look like x.y.z, e.g. 2.1.330',
+        os: 'Allowed OS',
+        osHint: 'None checked means no limit; based on the X-Stainless-Os header Claude Code sends. Unknown OS counts as not matching',
+        osNames: { windows: 'Windows', macos: 'macOS', linux: 'Linux' },
+        blockedEntrypoints: 'Blocked entrypoints',
+        blockedEntrypointsHint: 'Second item inside the UA parentheses, comma separated, e.g. sdk-ts, claude-desktop-3p; empty for no limit',
+        fallbackNote: 'Safety net: if the upstream still rejects with "only allows Claude Code", "version below minimum", "OS not supported" or "client not allowed", the gateway retries on another account in the group without counting it against this account.'
+      },
       anthropic: {
         apiKeyPassthrough: 'Auto passthrough (auth only)',
         allowNonstandardThinkingDisplay: 'Allow non-standard thinking.display',

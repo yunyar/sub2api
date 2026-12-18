@@ -90,4 +90,8 @@ const (
 
 	// ClaudeCodeVersion stores the extracted Claude Code version from User-Agent (e.g. "2.1.22")
 	ClaudeCodeVersion Key = "ctx_claude_code_version"
+
+	// ClaudeClientProfile stores the client OS / entrypoint parsed from request headers,
+	// used by account-level client restrictions during account selection.
+	ClaudeClientProfile Key = "ctx_claude_client_profile"
 )

@@ -981,6 +981,20 @@ export default {
         fileReadFailed: '读取所选文件失败',
         noResponseBody: '服务器未返回响应体'
       },
+      clientRestriction: {
+        title: '客户端要求（选号前分流）',
+        desc: '上游号池只接受特定客户端时开启。不符合要求的请求在选号阶段直接跳过该账号，交给同组其他账号，不再先打到上游报错再换号。',
+        claudeCodeOnly: '仅 Claude Code 客户端',
+        minVersion: '最低 Claude Code 版本',
+        minVersionHint: '留空不限制；低于该版本（或无法识别版本）的请求不会选到该账号，例如 2.1.330',
+        minVersionInvalid: '版本格式应为 x.y.z，例如 2.1.330',
+        os: '允许的系统',
+        osHint: '不勾选表示不限制；依据 Claude Code 自带的 X-Stainless-Os 请求头，识别不到系统时视为不符合',
+        osNames: { windows: 'Windows', macos: 'macOS', linux: 'Linux' },
+        blockedEntrypoints: '禁止的调用入口',
+        blockedEntrypointsHint: '取自 UA 括号里的第二段，逗号分隔，例如 sdk-ts, claude-desktop-3p；留空不限制',
+        fallbackNote: '兜底：上游仍返回「仅允许 Claude Code」「版本过低」「系统不支持」「客户端不允许」这四类报错时，网关会自动换同组其他账号重试，且不计入该账号的错误与临时封禁。'
+      },
       anthropic: {
         apiKeyPassthrough: '自动透传（仅替换认证）',
         allowNonstandardThinkingDisplay: '允许非标准 thinking.display',
