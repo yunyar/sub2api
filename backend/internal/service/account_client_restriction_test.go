@@ -14,11 +14,11 @@ import (
 
 func clientRestrictedAccount() *Account {
 	return &Account{ID: 176, Name: "对接组-限CC", Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Extra: map[string]any{
-		accountExtraClientRestrictionEnabled:            true,
-		accountExtraClientRestrictionClaudeCodeOnly:     true,
-		accountExtraClientRestrictionMinVersion:         "2.1.330",
-		accountExtraClientRestrictionOS:                 []any{"Windows"},
-		accountExtraClientRestrictionBlockedEntrypoints: []any{"sdk-ts", "claude-desktop-3p"},
+		AccountExtraClientRestrictionEnabled:            true,
+		AccountExtraClientRestrictionClaudeCodeOnly:     true,
+		AccountExtraClientRestrictionMinVersion:         "2.1.330",
+		AccountExtraClientRestrictionOS:                 []any{"Windows"},
+		AccountExtraClientRestrictionBlockedEntrypoints: []any{"sdk-ts", "claude-desktop-3p"},
 	}}
 }
 
@@ -70,7 +70,7 @@ func TestAccountMatchesClientRestriction(t *testing.T) {
 	}
 	// 未开启时总是满足；只设置部分条件时只校验这些条件
 	require.True(t, (&Account{Extra: map[string]any{}}).MatchesClientRestriction(clientCtx(false, "curl/8", "")))
-	onlyOS := &Account{Extra: map[string]any{accountExtraClientRestrictionEnabled: true, accountExtraClientRestrictionOS: "windows, macos"}}
+	onlyOS := &Account{Extra: map[string]any{AccountExtraClientRestrictionEnabled: true, AccountExtraClientRestrictionOS: "windows, macos"}}
 	require.True(t, onlyOS.MatchesClientRestriction(clientCtx(false, "Anthropic/Go 1.46.0", "MacOS")))
 	require.False(t, onlyOS.MatchesClientRestriction(clientCtx(false, "Anthropic/Go 1.46.0", "Linux")))
 }

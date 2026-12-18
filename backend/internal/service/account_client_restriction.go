@@ -17,12 +17,13 @@ import (
 // 不符合的请求会被上游拒绝。开启后，选号阶段直接跳过不符合要求的账号，交给同组其他账号处理，
 // 避免先打到上游再报错换号带来的额外往返。上游规则变化导致漏判时，由
 // upstreamClientRestrictionFailover 识别上游的拒绝报错并换号兜底。
+// 这些键在选号阶段读取，必须同时加入调度缓存投影（repository.filterSchedulerExtra）。
 const (
-	accountExtraClientRestrictionEnabled            = "client_restriction_enabled"
-	accountExtraClientRestrictionClaudeCodeOnly     = "client_restriction_claude_code_only"
-	accountExtraClientRestrictionMinVersion         = "client_restriction_min_version"
-	accountExtraClientRestrictionOS                 = "client_restriction_os"
-	accountExtraClientRestrictionBlockedEntrypoints = "client_restriction_blocked_entrypoints"
+	AccountExtraClientRestrictionEnabled            = "client_restriction_enabled"
+	AccountExtraClientRestrictionClaudeCodeOnly     = "client_restriction_claude_code_only"
+	AccountExtraClientRestrictionMinVersion         = "client_restriction_min_version"
+	AccountExtraClientRestrictionOS                 = "client_restriction_os"
+	AccountExtraClientRestrictionBlockedEntrypoints = "client_restriction_blocked_entrypoints"
 
 	// UpstreamClientRestrictionReason 标记上游因客户端身份（非 Claude Code、版本、系统、入口）拒绝请求。
 	UpstreamClientRestrictionReason GatewayFailureReason = "upstream_client_restriction"
@@ -93,7 +94,7 @@ func ClaudeClientProfileFromContext(ctx context.Context) ClaudeClientProfile {
 
 // HasClientRestriction 表示账号开启了客户端要求。
 func (a *Account) HasClientRestriction() bool {
-	return a != nil && a.Extra != nil && a.getExtraBool(accountExtraClientRestrictionEnabled)
+	return a != nil && a.Extra != nil && a.getExtraBool(AccountExtraClientRestrictionEnabled)
 }
 
 // MatchesClientRestriction 判断当前请求的客户端是否满足账号的客户端要求；未开启时总是满足。
@@ -102,22 +103,22 @@ func (a *Account) MatchesClientRestriction(ctx context.Context) bool {
 		return true
 	}
 	claudeCode := IsClaudeCodeClient(ctx)
-	if a.getExtraBool(accountExtraClientRestrictionClaudeCodeOnly) && !claudeCode {
+	if a.getExtraBool(AccountExtraClientRestrictionClaudeCodeOnly) && !claudeCode {
 		return false
 	}
-	if minVersion := strings.TrimSpace(a.getExtraString(accountExtraClientRestrictionMinVersion)); minVersion != "" {
+	if minVersion := strings.TrimSpace(a.getExtraString(AccountExtraClientRestrictionMinVersion)); minVersion != "" {
 		version := GetClaudeCodeVersion(ctx)
 		if !claudeCode || version == "" || CompareVersions(version, minVersion) < 0 {
 			return false
 		}
 	}
 	profile := ClaudeClientProfileFromContext(ctx)
-	if allowed := a.clientRestrictionList(accountExtraClientRestrictionOS, NormalizeClientOS); len(allowed) > 0 {
+	if allowed := a.clientRestrictionList(AccountExtraClientRestrictionOS, NormalizeClientOS); len(allowed) > 0 {
 		if profile.OS == "" || !containsString(allowed, profile.OS) {
 			return false
 		}
 	}
-	if blocked := a.clientRestrictionList(accountExtraClientRestrictionBlockedEntrypoints, strings.ToLower); len(blocked) > 0 {
+	if blocked := a.clientRestrictionList(AccountExtraClientRestrictionBlockedEntrypoints, strings.ToLower); len(blocked) > 0 {
 		if profile.Entrypoint != "" && containsString(blocked, profile.Entrypoint) {
 			return false
 		}

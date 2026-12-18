@@ -112,3 +112,25 @@ func TestSchedulerMetadataAccount_KeepsOllamaCloudThresholdAndProtocolProjection
 	})
 	require.Contains(t, grokExtra, "grok_usage_snapshot")
 }
+
+func TestFilterSchedulerExtra_KeepsClientRestriction(t *testing.T) {
+	extra := map[string]any{
+		service.AccountExtraClientRestrictionEnabled:            true,
+		service.AccountExtraClientRestrictionClaudeCodeOnly:     true,
+		service.AccountExtraClientRestrictionMinVersion:         "2.1.330",
+		service.AccountExtraClientRestrictionOS:                 []any{"windows"},
+		service.AccountExtraClientRestrictionBlockedEntrypoints: []any{"sdk-ts"},
+		"unused_large_field":                                    "x",
+	}
+	filtered := filterSchedulerExtra(extra)
+	for key, value := range extra {
+		if key == "unused_large_field" {
+			require.NotContains(t, filtered, key)
+			continue
+		}
+		require.Equal(t, value, filtered[key], key)
+	}
+	// 经过投影后的账号仍能正确执行客户端要求判定
+	account := service.Account{ID: 176, Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey, Extra: filtered}
+	require.True(t, account.HasClientRestriction())
+}
