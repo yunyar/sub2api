@@ -174,6 +174,33 @@ describe('PlaygroundView model and intent routing', () => {
     localStorage.clear()
   })
 
+  it('stops its once-per-second ticker while deactivated and resumes on activation', async () => {
+    const { KeepAlive, defineComponent, h, ref } = await import('vue')
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval')
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval')
+    const showPlayground = ref(true)
+    const Other = defineComponent({ name: 'OtherPage', render: () => h('div', 'other') })
+    const Host = defineComponent({
+      setup: () => () => h(KeepAlive, { include: 'PlaygroundView' }, [showPlayground.value ? h(PlaygroundView, { key: 'pg' }) : h(Other, { key: 'other' })])
+    })
+    const wrapper = mount(Host, { global: { stubs: ['RouterLink'] } })
+    mountedWrappers.push(wrapper)
+    await flushPromises()
+    const secondTickers = () => setIntervalSpy.mock.calls.filter(call => call[1] === 1000).length
+    expect(secondTickers()).toBe(1)
+
+    showPlayground.value = false
+    await flushPromises()
+    expect(clearIntervalSpy).toHaveBeenCalled()
+
+    showPlayground.value = true
+    await flushPromises()
+    expect(secondTickers()).toBe(2)
+
+    setIntervalSpy.mockRestore()
+    clearIntervalSpy.mockRestore()
+  })
+
   it('keeps video models out of chat and image presets', async () => {
     const wrapper = mountView()
     await flushPromises()

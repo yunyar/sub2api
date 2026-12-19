@@ -767,8 +767,21 @@ function reseedMessageId(messages: StoredMessage[]) {
   const maxExistingId = messages.reduce((maximum, message) => Math.max(maximum, message.id), 0)
   lastMessageId = Math.max(lastMessageId + 1, Date.now(), maxExistingId + 1)
 }
+// 渲染结果按原文缓存（LRU，最多 200 条）：任何一次重渲染都不再对每条消息重新 marked.parse + DOMPurify，
+// 流式输出时只有正在增长的那一条会重新解析
+const markdownCache = new Map<string, string>()
+const MARKDOWN_CACHE_LIMIT = 200
 function renderMarkdown(content: string) {
-  return DOMPurify.sanitize(marked.parse(content, { async: false, gfm: true, breaks: true }) as string)
+  const hit = markdownCache.get(content)
+  if (hit !== undefined) {
+    markdownCache.delete(content)
+    markdownCache.set(content, hit)
+    return hit
+  }
+  const html = DOMPurify.sanitize(marked.parse(content, { async: false, gfm: true, breaks: true }) as string)
+  markdownCache.set(content, html)
+  if (markdownCache.size > MARKDOWN_CACHE_LIMIT) markdownCache.delete(markdownCache.keys().next().value as string)
+  return html
 }
 function artifactsForMessage(message: StoredMessage) {
   const cached = artifactCache.get(message.id)
@@ -1590,32 +1603,51 @@ watch(accountId, (account, previousAccount) => {
 watch(() => props.mobile, syncMobileViewport)
 onActivated(() => {
   pageActive = true
+  startTicker()
   syncMobileViewport()
   followBottom()
 })
 onDeactivated(() => {
   pageActive = false
+  stopTicker()
   syncMobileViewport()
   preview.value = null
   autoRoutingEditorOpen.value = false
   deleteTarget.value = ''
 })
-onMounted(async () => {
-  syncMobileViewport()
-  timer = setInterval(() => {
-    now.value = Date.now()
-    const expiredImages = images.value.filter(image => image.expiresAt && image.expiresAt <= now.value)
+// 每秒处理过期的图片 / 对话。Playground 被 KeepAlive 常驻，离开页面后必须停掉，
+// 否则会在其他页面上继续每秒触发整页重渲染。
+function tick() {
+  now.value = Date.now()
+  const expiredImages = images.value.filter(image => image.expiresAt && image.expiresAt <= now.value)
+  if (expiredImages.length) {
     releaseImages(expiredImages)
     images.value = images.value.filter(image => !image.expiresAt || image.expiresAt > now.value)
-    if (expiredImages.length) void playgroundImageCache.deleteExpired(now.value).catch(() => {})
-    if (preview.value?.expiresAt && preview.value.expiresAt <= now.value) preview.value = null
+    void playgroundImageCache.deleteExpired(now.value).catch(() => {})
+  }
+  if (preview.value?.expiresAt && preview.value.expiresAt <= now.value) preview.value = null
+  if (conversations.value.some(item => item.expiresAt <= now.value)) {
     conversations.value = conversations.value.filter(item => item.expiresAt > now.value)
-    if (!busy.value && current.value.expiresAt && current.value.expiresAt <= now.value) { newConversation(); error.value = t('playground.expired') }
-  }, 1000)
+  }
+  if (!busy.value && current.value.expiresAt && current.value.expiresAt <= now.value) { newConversation(); error.value = t('playground.expired') }
+}
+function startTicker() {
+  if (timer !== undefined || disposed) return
+  tick()
+  timer = setInterval(tick, 1000)
+}
+function stopTicker() {
+  if (timer === undefined) return
+  clearInterval(timer)
+  timer = undefined
+}
+onMounted(async () => {
+  syncMobileViewport()
+  startTicker()
   void Promise.resolve(playgroundImageCache.deleteExpired(Date.now())).catch(() => {})
   await initializeRouteOptions(accountId.value)
 })
-onBeforeUnmount(() => { window.visualViewport?.removeEventListener('resize', updateMobileViewport); disposed = true; abortActiveRequests(); clearInterval(timer); releaseImages(images.value); images.value = []; preview.value = null })
+onBeforeUnmount(() => { window.visualViewport?.removeEventListener('resize', updateMobileViewport); disposed = true; abortActiveRequests(); stopTicker(); markdownCache.clear(); releaseImages(images.value); images.value = []; preview.value = null })
 </script>
 
 <style scoped>
