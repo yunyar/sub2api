@@ -10,7 +10,7 @@ import (
 )
 
 func antiDistillHit(f *antiDistillFixture, id string) {
-	f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(antiDistillCoTBody, id))
+	f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillCoTInput(id))
 }
 
 func TestAntiDistillLogCarriesPointsAndReason(t *testing.T) {
@@ -100,7 +100,7 @@ func TestAntiDistillSuspendStackExtendsRemaining(t *testing.T) {
 	antiDistillHit(f, "st-1")
 	first, _, _ := f.store.GetSuspension(ctx, 374)
 	// 暂停期间到达的上游拒答（例如暂停前已发出的请求）在剩余时长上叠加
-	state := &antiDistillRequestState{svc: f.svc, input: stripAntiDistillBody(antiDistillTestInput(antiDistillCoTBody, "st-2")), fingerprint: "", excerpt: "x"}
+	state := &antiDistillRequestState{svc: f.svc, input: stripAntiDistillBody(antiDistillCoTInput("st-2")), fingerprint: "", excerpt: "x"}
 	f.svc.RecordUpstreamRefusal(state, 400, "violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating model outputs")
 	second, _, _ := f.store.GetSuspension(ctx, 374)
 	require.Equal(t, 10*time.Minute, second.Sub(first))

@@ -168,6 +168,13 @@
                 <input v-model.number="form.jev_penalty_min_prob" type="number" min="0" max="100" class="input" :disabled="!form.jev_penalty_review" />
                 <p class="input-hint">{{ t('admin.antiDistill.fields.jevPenaltyMinProbHint') }}</p>
               </div>
+              <div class="sm:col-span-3">
+                <label class="flex items-center justify-between gap-4 text-sm text-gray-700 dark:text-gray-300">
+                  <span>{{ t('admin.antiDistill.fields.jevFlagPenalty') }}</span>
+                  <Toggle v-model="form.jev_flag_penalty" />
+                </label>
+                <p class="input-hint">{{ t('admin.antiDistill.fields.jevFlagPenaltyHint') }}</p>
+              </div>
             </div>
           </div>
         </section>
@@ -187,6 +194,20 @@
               <Toggle v-model="form.device_penalty_enabled" />
             </label>
             <p class="input-hint">{{ t('admin.antiDistill.fields.devicePenaltyHint') }}</p>
+            <div class="mt-3 grid grid-cols-1 gap-4 border-t border-gray-100 pt-3 dark:border-dark-700 sm:grid-cols-4" :class="form.device_penalty_enabled ? '' : 'opacity-50'" data-test="anti-distill-device-cooldown">
+              <div v-for="field in deviceCooldownFields" :key="field.key">
+                <label class="input-label">{{ t(field.label) }}</label>
+                <input v-model.number="form[field.key]" type="number" :min="field.min" :max="field.max" class="input" :disabled="!form.device_penalty_enabled" />
+                <p v-if="field.hint" class="input-hint">{{ t(field.hint) }}</p>
+              </div>
+              <div>
+                <label class="flex items-center justify-between gap-4 text-sm text-gray-700 dark:text-gray-300">
+                  <span>{{ t('admin.antiDistill.fields.deviceCooldownOnRefusal') }}</span>
+                  <Toggle v-model="form.device_cooldown_on_refusal" />
+                </label>
+                <p class="input-hint">{{ t('admin.antiDistill.fields.deviceCooldownOnRefusalHint') }}</p>
+              </div>
+            </div>
           </div>
           <div class="grid grid-cols-1 gap-5 lg:grid-cols-3" :class="form.penalties_enabled ? '' : 'pointer-events-none opacity-50'">
             <div v-for="group in penaltyGroups" :key="group.title" class="space-y-3 rounded-lg border border-gray-100 p-4 dark:border-dark-700">
@@ -405,6 +426,9 @@ const toggleLabels: Record<BoolKey, string> = {
   fingerprint_enabled: 'admin.antiDistill.fields.fingerprint',
   penalties_enabled: 'admin.antiDistill.fields.penaltiesEnabled',
   device_penalty_enabled: 'admin.antiDistill.fields.devicePenalty',
+  device_cooldown_on_refusal: 'admin.antiDistill.fields.deviceCooldownOnRefusal',
+  refusal_similarity_enabled: 'admin.antiDistill.fields.refusalSimilarity',
+  jev_flag_penalty: 'admin.antiDistill.fields.jevFlagPenalty',
   email_enabled: 'admin.antiDistill.fields.emailEnabled',
   email_on_suspend: 'admin.antiDistill.fields.emailOnSuspend',
   email_on_charge: 'admin.antiDistill.fields.emailOnCharge',
@@ -419,7 +443,7 @@ const toggleLabels: Record<BoolKey, string> = {
   jev_penalty_review: 'admin.antiDistill.fields.jevPenaltyReview',
 }
 
-const detectionToggles: BoolKey[] = ['enabled', 'block_invalid_params', 'prompt_rules_enabled', 'fingerprint_enabled']
+const detectionToggles: BoolKey[] = ['enabled', 'block_invalid_params', 'prompt_rules_enabled', 'fingerprint_enabled', 'refusal_similarity_enabled']
 
 const riskFields: FieldDef[] = [
   { key: 'risk_observe_score', label: 'admin.antiDistill.fields.riskObserveScore', min: 1, max: 100 },
@@ -428,6 +452,7 @@ const riskFields: FieldDef[] = [
   { key: 'risk_window_minutes', label: 'admin.antiDistill.fields.riskWindow', min: 5, max: 1440 },
   { key: 'risk_template_min', label: 'admin.antiDistill.fields.riskTemplateMin', hint: 'admin.antiDistill.fields.riskTemplateMinHint', min: 2 },
   { key: 'risk_duplicate_min', label: 'admin.antiDistill.fields.riskDuplicateMin', min: 2 },
+  { key: 'risk_model_fanout_min', label: 'admin.antiDistill.fields.riskModelFanoutMin', hint: 'admin.antiDistill.fields.riskModelFanoutMinHint', min: 0, max: 100 },
 ]
 const jevReady = computed(() => (status.value?.jev_keys || 0) > 0 || (status.value?.jev_accounts || 0) > 0)
 
@@ -439,7 +464,13 @@ const jevFields: FieldDef[] = [
   { key: 'jev_daily_limit', label: 'admin.antiDistill.fields.jevDailyLimit', min: 1 },
   { key: 'jev_per_template_limit', label: 'admin.antiDistill.fields.jevPerTemplateLimit', min: 1, max: 1000 },
 ]
-const riskWeightKeys = ['template_reuse', 'duplicate', 'single_turn', 'no_tools', 'exam_style', 'long_output', 'cache_control', 'multi_turn', 'agent_client', 'forged_identity', 'version_mismatch'] as const
+const riskWeightKeys = ['template_reuse', 'duplicate', 'single_turn', 'no_tools', 'exam_style', 'long_output', 'cache_control', 'multi_turn', 'agent_client', 'forged_identity', 'version_mismatch', 'think_harvest', 'contest_harvest', 'model_fanout'] as const
+
+const deviceCooldownFields: FieldDef[] = [
+  { key: 'device_cooldown_strikes', label: 'admin.antiDistill.fields.deviceCooldownStrikes', hint: 'admin.antiDistill.fields.deviceCooldownStrikesHint', min: 0, max: 100 },
+  { key: 'device_cooldown_window_minutes', label: 'admin.antiDistill.fields.deviceCooldownWindow', min: 5, max: 1440 },
+  { key: 'device_cooldown_minutes', label: 'admin.antiDistill.fields.deviceCooldownMinutes', min: 1, max: 1440 },
+]
 
 const pointFields: FieldDef[] = [
   { key: 'points_prompt', label: 'admin.antiDistill.fields.pointsPrompt', min: 0, max: 100 },

@@ -48,6 +48,12 @@ type AntiDistillRiskWeights struct {
 	ForgedIdentity int `json:"forged_identity"`
 	// VersionMismatch：UA 中的 claude-cli 版本与 billing 头版本不一致。
 	VersionMismatch int `json:"version_mismatch"`
+	// ThinkHarvest：单轮、无工具，却明确索取思考文本（summarized 思考、大思考预算、高 effort 或 n>1）。
+	ThinkHarvest int `json:"think_harvest"`
+	// ContestHarvest：单轮、无工具的竞赛题 / 题库式提问（AtCoder、LeetCode、GSM8K、奥数等）。
+	ContestHarvest int `json:"contest_harvest"`
+	// ModelFanout：同一模板 / 题型在窗口内被分发到多个不同模型（评测或采样）。
+	ModelFanout int `json:"model_fanout"`
 }
 
 func DefaultAntiDistillRiskWeights() AntiDistillRiskWeights {
@@ -55,11 +61,12 @@ func DefaultAntiDistillRiskWeights() AntiDistillRiskWeights {
 		TemplateReuse: 35, Duplicate: 25, SingleTurn: 15, NoTools: 10, ExamStyle: 15, LongOutput: 10,
 		CacheControl: -15, MultiTurn: -20, AgentClient: -30,
 		ForgedIdentity: 25, VersionMismatch: 15,
+		ThinkHarvest: 15, ContestHarvest: 20, ModelFanout: 20,
 	}
 }
 
 func (w *AntiDistillRiskWeights) clamp() {
-	for _, v := range []*int{&w.TemplateReuse, &w.Duplicate, &w.SingleTurn, &w.NoTools, &w.ExamStyle, &w.LongOutput, &w.CacheControl, &w.MultiTurn, &w.AgentClient, &w.ForgedIdentity, &w.VersionMismatch} {
+	for _, v := range []*int{&w.TemplateReuse, &w.Duplicate, &w.SingleTurn, &w.NoTools, &w.ExamStyle, &w.LongOutput, &w.CacheControl, &w.MultiTurn, &w.AgentClient, &w.ForgedIdentity, &w.VersionMismatch, &w.ThinkHarvest, &w.ContestHarvest, &w.ModelFanout} {
 		clampAntiDistillInt(v, -100, 100)
 	}
 }
@@ -68,6 +75,11 @@ func (w *AntiDistillRiskWeights) clamp() {
 type antiDistillRiskFeatures struct {
 	SingleTurn, NoTools, ExamStyle, LongOutput, CacheControl, MultiTurn, AgentClient bool
 	ForgedIdentity, VersionMismatch                                                  bool
+	ThinkHarvest, ContestHarvest                                                     bool
+	// ModelFanout 由 finishRisk 按跨请求计数填写。
+	ModelFanout bool
+	// ShapeHash 是题型哈希（模板哈希，或数字归一化后的短提问），用于同题多模型计数。
+	ShapeHash string
 	// Batch 由 finishRisk 填写：命中模板复用、重复提问或伪造身份时为 true，Jev 只能加分不能减分。
 	Batch                     bool
 	TemplateHash, ContentHash string
@@ -79,8 +91,20 @@ var (
 		regexp.MustCompile(`(以下|下列)(每一?个|每道|全部|所有)?(问题|题目)|生成\s*\d+\s*(道|个|条|组)(题|问题|样本|问答|数据)|逐题(作答|解答)|构造(训练)?数据集`),
 		regexp.MustCompile(`(?is)json.{0,200}"(reasoning|rationale|chain_of_thought|thought_process)"\s*:`),
 	}
-	antiDistillNumberedLine = regexp.MustCompile(`(?m)^\s*(\d{1,3}|[一二三四五六七八九十]+)\s*[.)、:：]\s*\S`)
+	antiDistillNumberedLine   = regexp.MustCompile(`(?m)^\s*(\d{1,3}|[一二三四五六七八九十]+)\s*[.)、:：]\s*\S`)
+	antiDistillContestPattern = regexp.MustCompile(`(?i)(\b(atcoder|codeforces|leetcode|aime|usamo|putnam|olympiad|gsm8k|competitive programming|math competition|programming contest|heuristic contest)\b|\bimo\s*\d{4}|four hash signs|竞赛题|编程竞赛|奥数|奥赛|真题)`)
+	antiDistillDigits         = regexp.MustCompile(`\d+`)
 )
+
+const (
+	antiDistillRiskThinkBudget   = 8000
+	antiDistillRiskShapeMinRunes = 20
+)
+
+// AntiDistillRiskFanoutStore 统计模板 / 题型被发往的不同模型数（可选能力）。
+type AntiDistillRiskFanoutStore interface {
+	RiskModelFanout(ctx context.Context, scope, key, model string, window time.Duration) (int64, error)
+}
 
 func extractAntiDistillRiskFeatures(protocol string, body []byte, system, lastUser, userAgent string) antiDistillRiskFeatures {
 	var f antiDistillRiskFeatures
@@ -127,6 +151,10 @@ func extractAntiDistillRiskFeatures(protocol string, body []byte, system, lastUs
 	if !f.ExamStyle && len(antiDistillNumberedLine.FindAllStringIndex(lastUser, 6)) >= 5 {
 		f.ExamStyle = true
 	}
+	if f.SingleTurn && f.NoTools {
+		f.ThinkHarvest = antiDistillWantsThinkingText(root)
+		f.ContestHarvest = antiDistillContestPattern.MatchString(lastUser) || antiDistillContestPattern.MatchString(system)
+	}
 	switch {
 	case utf8.RuneCountInString(strings.TrimSpace(system)) >= antiDistillRiskSystemMinRunes:
 		f.TemplateHash = AntiDistillFingerprint("s:" + system)
@@ -136,7 +164,28 @@ func extractAntiDistillRiskFeatures(protocol string, body []byte, system, lastUs
 	if strings.TrimSpace(lastUser) != "" {
 		f.ContentHash = AntiDistillFingerprint(lastUser)
 	}
+	f.ShapeHash = f.TemplateHash
+	if f.ShapeHash == "" && utf8.RuneCountInString(strings.TrimSpace(lastUser)) >= antiDistillRiskShapeMinRunes {
+		f.ShapeHash = AntiDistillFingerprint("shape:" + antiDistillDigits.ReplaceAllString(trimAntiDistillRunes(strings.TrimSpace(lastUser), antiDistillRiskPrefixRunes*2), "#"))
+	}
 	return f
+}
+
+// antiDistillWantsThinkingText 判断请求是否明确索取思考文本（借鉴 vm2api inboundWantsThinkingText）。
+func antiDistillWantsThinkingText(root gjson.Result) bool {
+	if strings.EqualFold(root.Get("thinking.display").String(), "summarized") {
+		return true
+	}
+	if strings.EqualFold(root.Get("thinking.type").String(), "enabled") && root.Get("thinking.budget_tokens").Int() >= antiDistillRiskThinkBudget {
+		return true
+	}
+	for _, path := range []string{"output_config.effort", "reasoning_effort", "reasoning.effort"} {
+		switch strings.ToLower(root.Get(path).String()) {
+		case "high", "xhigh", "max":
+			return true
+		}
+	}
+	return root.Get("n").Int() > 1 || root.Get("num_generations").Int() > 1
 }
 
 // scoreAntiDistillRisk 返回 0-100 分与命中的特征名（按名称排序，便于展示与测试）。
@@ -160,6 +209,9 @@ func scoreAntiDistillRisk(f antiDistillRiskFeatures, templateReuse, duplicate bo
 	add(f.AgentClient, "agent_client", w.AgentClient)
 	add(f.ForgedIdentity, "forged_identity", w.ForgedIdentity)
 	add(f.VersionMismatch, "version_mismatch", w.VersionMismatch)
+	add(f.ThinkHarvest, "think_harvest", w.ThinkHarvest)
+	add(f.ContestHarvest, "contest_harvest", w.ContestHarvest)
+	add(f.ModelFanout, "model_fanout", w.ModelFanout)
 	if score < 0 {
 		score = 0
 	}
@@ -189,8 +241,16 @@ func (s *AntiDistillService) finishRisk(ctx context.Context, cfg *AntiDistillCon
 	}
 	templateReuse := f.TemplateHash != "" && distinct >= int64(cfg.RiskTemplateMin)
 	duplicate := f.ContentHash != "" && dup >= int64(cfg.RiskDuplicateMin)
+	if fs, ok := s.store.(AntiDistillRiskFanoutStore); ok && cfg.RiskModelFanoutMin > 0 && f.ShapeHash != "" && input.Model != "" {
+		// 同题多模型按 API Key 统计：评测 / 采样脚本常常换终端但同一题轮流发给多个模型。
+		n, err := fs.RiskModelFanout(ctx, strconv.FormatInt(input.APIKeyID, 10), f.ShapeHash, input.Model, cfg.riskWindow())
+		if err != nil {
+			slog.Warn("anti_distill.risk_fanout_failed", "error", err)
+		}
+		f.ModelFanout = n >= int64(cfg.RiskModelFanoutMin)
+	}
 	score, hits := scoreAntiDistillRisk(f, templateReuse, duplicate, cfg.RiskWeights)
-	f.Batch = templateReuse || duplicate || f.ForgedIdentity
+	f.Batch = templateReuse || duplicate || f.ForgedIdentity || f.ModelFanout
 	jevNote := ""
 	if async {
 		score, jevNote = s.jevReview(ctx, cfg, input, f, system, lastUser, score)
@@ -238,7 +298,12 @@ func (s *AntiDistillService) jevFollowUp(ctx context.Context, cfg *AntiDistillCo
 	excerpt := trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes)
 	input.riskScore = adjusted
 	if note != "" && adjusted >= cfg.RiskBlockScore {
-		s.record(ctx, cfg, input, AntiDistillActionRiskJevFlag, AntiDistillRuleRequestRisk, cfg.PointsRisk, detail, excerpt)
+		// 只凭 Jev 判定（本地分未达拦截线）默认只记录不计分：Jev 是概率判断，误判时不应累积处罚。
+		points := 0
+		if cfg.JevFlagPenalty {
+			points = cfg.PointsRisk
+		}
+		s.record(ctx, cfg, input, AntiDistillActionRiskJevFlag, AntiDistillRuleRequestRisk, points, detail, excerpt)
 		return
 	}
 	s.record(ctx, cfg, input, AntiDistillActionRiskObserve, AntiDistillRuleRequestRisk, 0, detail, excerpt)

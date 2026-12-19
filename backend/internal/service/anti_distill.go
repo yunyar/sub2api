@@ -137,6 +137,19 @@ type AntiDistillConfig struct {
 	// 积分按终端累计，达到 SuspendPoints 只暂停该终端，不暂停、不扣款、不邮件通知整个用户（下游中转）。
 	// 没有终端标识或冒充 Claude Code 的请求仍按用户处置。
 	DevicePenaltyEnabled bool `json:"device_penalty_enabled"`
+	// 终端冷却（需开启按终端处置）：同一可信终端在 DeviceCooldownWindowMinutes 内有 DeviceCooldownStrikes 个
+	// 不同提示词被拦截，暂停该终端 DeviceCooldownMinutes 分钟；0 表示关闭。上游拒答一次即冷却（DeviceCooldownOnRefusal）。
+	DeviceCooldownStrikes       int  `json:"device_cooldown_strikes"`
+	DeviceCooldownWindowMinutes int  `json:"device_cooldown_window_minutes"`
+	DeviceCooldownMinutes       int  `json:"device_cooldown_minutes"`
+	DeviceCooldownOnRefusal     bool `json:"device_cooldown_on_refusal"`
+
+	// RefusalSimilarityEnabled 开启后，上游拒答过的提示词按近似匹配拦截重发（改几个字也能认出），不只是精确指纹。
+	RefusalSimilarityEnabled bool `json:"refusal_similarity_enabled"`
+	// JevFlagPenalty：只凭 Jev 判定达到拦截线（distill_risk_jev_flag）时是否计违规积分。默认否：只记录。
+	JevFlagPenalty bool `json:"jev_flag_penalty"`
+	// RiskModelFanoutMin：同一模板 / 同一题型在窗口内分发到多少个不同模型时计“同题多模型”特征；0 表示关闭。
+	RiskModelFanoutMin int `json:"risk_model_fanout_min"`
 
 	ExemptAdmins  bool    `json:"exempt_admins"`
 	ExemptUserIDs []int64 `json:"exempt_user_ids"`
@@ -149,55 +162,61 @@ const (
 
 func DefaultAntiDistillConfig() *AntiDistillConfig {
 	return &AntiDistillConfig{
-		Enabled:                true,
-		Mode:                   AntiDistillModeEnforce,
-		BlockInvalidParams:     true,
-		PromptRulesEnabled:     true,
-		FingerprintEnabled:     true,
-		FingerprintTTLDays:     30,
-		BlockMessage:           "请求命中模型使用政策风险规则（禁止提取模型推理过程或蒸馏模型输出），已被拦截",
-		RiskEnabled:            true,
-		RiskObserveScore:       60,
-		RiskWindowMinutes:      60,
-		RiskTemplateMin:        20,
-		RiskDuplicateMin:       3,
-		RiskWeights:            DefaultAntiDistillRiskWeights(),
-		PointsRisk:             2,
-		JevMinScore:            45,
-		JevMaxScore:            85,
-		JevAdjust:              20,
-		JevDailyLimit:          2000,
-		JevPerTemplateLimit:    3,
-		JevPenaltyReview:       true,
-		JevPenaltyMinProb:      50,
-		JevSamplePercent:       100,
-		DevicePenaltyEnabled:   true,
-		PointsParam:            1,
-		PointsPrompt:           2,
-		PointsFingerprint:      2,
-		PointsUpstreamRefusal:  3,
-		PointsWindowHours:      24,
-		PenaltiesEnabled:       true,
-		EmailEnabled:           true,
-		WarnPoints:             3,
-		EmailMaxPerHour:        1,
-		EmailOnSuspend:         true,
-		EmailOnCharge:          true,
-		SuspendEnabled:         true,
-		SuspendPoints:          8,
-		SuspendMinutes:         []int{10, 30, 60},
-		SuspendHistoryDays:     7,
-		ChargeEnabled:          false,
-		ChargePoints:           15,
-		ChargeAfterSuspend:     3,
-		ChargeMode:             AntiDistillChargeModeFixed,
-		ChargeAmount:           50,
-		ChargeLadder:           []float64{50, 100, 200},
-		ChargeHistoryDays:      30,
-		ChargeCooldownHours:    24,
-		ChargeSuspendHours:     24,
-		ResetPointsAfterCharge: true,
-		ExemptAdmins:           true,
+		Enabled:                     true,
+		Mode:                        AntiDistillModeEnforce,
+		BlockInvalidParams:          true,
+		PromptRulesEnabled:          true,
+		FingerprintEnabled:          true,
+		FingerprintTTLDays:          30,
+		BlockMessage:                "请求命中模型使用政策风险规则（禁止提取模型推理过程或蒸馏模型输出），已被拦截",
+		RiskEnabled:                 true,
+		RiskObserveScore:            60,
+		RiskWindowMinutes:           60,
+		RiskTemplateMin:             20,
+		RiskDuplicateMin:            3,
+		RiskWeights:                 DefaultAntiDistillRiskWeights(),
+		PointsRisk:                  2,
+		JevMinScore:                 45,
+		JevMaxScore:                 85,
+		JevAdjust:                   20,
+		JevDailyLimit:               2000,
+		JevPerTemplateLimit:         3,
+		JevPenaltyReview:            true,
+		JevPenaltyMinProb:           50,
+		JevSamplePercent:            100,
+		DevicePenaltyEnabled:        true,
+		DeviceCooldownStrikes:       2,
+		DeviceCooldownWindowMinutes: 60,
+		DeviceCooldownMinutes:       30,
+		DeviceCooldownOnRefusal:     true,
+		RefusalSimilarityEnabled:    true,
+		RiskModelFanoutMin:          4,
+		PointsParam:                 1,
+		PointsPrompt:                2,
+		PointsFingerprint:           2,
+		PointsUpstreamRefusal:       3,
+		PointsWindowHours:           24,
+		PenaltiesEnabled:            true,
+		EmailEnabled:                true,
+		WarnPoints:                  3,
+		EmailMaxPerHour:             1,
+		EmailOnSuspend:              true,
+		EmailOnCharge:               true,
+		SuspendEnabled:              true,
+		SuspendPoints:               8,
+		SuspendMinutes:              []int{10, 30, 60},
+		SuspendHistoryDays:          7,
+		ChargeEnabled:               false,
+		ChargePoints:                15,
+		ChargeAfterSuspend:          3,
+		ChargeMode:                  AntiDistillChargeModeFixed,
+		ChargeAmount:                50,
+		ChargeLadder:                []float64{50, 100, 200},
+		ChargeHistoryDays:           30,
+		ChargeCooldownHours:         24,
+		ChargeSuspendHours:          24,
+		ResetPointsAfterCharge:      true,
+		ExemptAdmins:                true,
 	}
 }
 
@@ -240,6 +259,10 @@ func (cfg *AntiDistillConfig) normalize() {
 	clampAntiDistillInt(&cfg.JevPerTemplateLimit, 1, 1000)
 	clampAntiDistillInt(&cfg.JevPenaltyMinProb, 0, 100)
 	clampAntiDistillInt(&cfg.JevSamplePercent, 0, 100)
+	clampAntiDistillInt(&cfg.DeviceCooldownStrikes, 0, 100)
+	clampAntiDistillInt(&cfg.DeviceCooldownWindowMinutes, 5, 1440)
+	clampAntiDistillInt(&cfg.DeviceCooldownMinutes, 1, 1440)
+	clampAntiDistillInt(&cfg.RiskModelFanoutMin, 0, 100)
 	cfg.ExemptUserIDs = normalizeInt64IDs(cfg.ExemptUserIDs)
 	if cfg.FingerprintTTLDays <= 0 {
 		cfg.FingerprintTTLDays = def.FingerprintTTLDays
@@ -414,6 +437,10 @@ type AntiDistillCheckInput struct {
 	DeviceID string
 	// deviceTrusted 表示 DeviceID 来自 billing 头指纹正确的 Claude Code 请求，可按终端处置。
 	deviceTrusted bool
+	// askFingerprint 是本次提问（最后一条 user 文本）的指纹：同一提问重发只计一次违规。
+	askFingerprint string
+	// jevDoc 是交给 Jev 的整段对话文档（Check 内构造，异步复核时请求体已被清空）。
+	jevDoc string
 
 	riskScore int // 风险打分记录专用：写入 highest_score
 }
@@ -435,6 +462,8 @@ type antiDistillRequestState struct {
 	input       AntiDistillCheckInput
 	fingerprint string
 	excerpt     string
+	// excerptFull 是截断到相似度计算上限的提问全文，上游拒答时用于记录近似匹配签名。
+	excerptFull string
 	// system 是截断后的 system 文本，上游拒答时用于扣分前 Jev 复核。
 	system string
 }
@@ -476,6 +505,10 @@ type AntiDistillService struct {
 	checked     atomic.Int64
 	blocked     atomic.Int64
 	jevReviewed atomic.Int64
+	// refusalSigs 缓存上游拒答提问签名（近似重发识别）。
+	refusalSigs atomic.Pointer[antiDistillRefusalSigCache]
+	// jevCache 缓存 Jev 判决（同一文档不重复调用）。
+	jevCache antiDistillJevCache
 	// stats 缓存尚未写入 Redis 的每日计数增量。
 	stats antiDistillStatsBuffer
 }
@@ -660,10 +693,15 @@ func (s *AntiDistillService) Check(ctx context.Context, c *gin.Context, input An
 
 	system, lastUser := ExtractAntiDistillPromptText(input.Protocol, input.Body)
 	fingerprint := AntiDistillFingerprint(lastUser)
+	input.askFingerprint = fingerprint
+	if cfg.JevEnabled {
+		input.jevDoc = buildAntiDistillJevDocument(input.Protocol, input.Body, system, lastUser)
+	}
 	if c != nil {
 		c.Set(antiDistillRequestStateCtxKey, &antiDistillRequestState{
 			svc: s, input: stripAntiDistillBody(input), fingerprint: fingerprint, excerpt: trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes),
-			system: trimAntiDistillRunes(system, antiDistillJevSystemRunes),
+			excerptFull: trimAntiDistillRunes(lastUser, antiDistillSimilarMaxRunes),
+			system:      trimAntiDistillRunes(system, antiDistillJevSystemRunes),
 		})
 	}
 
@@ -693,6 +731,17 @@ func (s *AntiDistillService) Check(ctx context.Context, c *gin.Context, input An
 				return &AntiDistillDecision{Blocked: true, StatusCode: http.StatusForbidden, ErrorType: "permission_error", Message: cfg.BlockMessage, Rule: AntiDistillRuleFingerprint, Fingerprint: fingerprint}
 			}
 			s.recordAsync(cfg, input, AntiDistillActionPromptObserve, AntiDistillRuleFingerprint, 0, "fingerprint="+fingerprint, trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes))
+		} else if cfg.RefusalSimilarityEnabled {
+			// ③b 近似重发：上游拒答过的提示词改几个字再发，按 MinHash / 二元组相似度认出。
+			if score, ok := s.matchSimilarRefusal(ctx, lastUser); ok {
+				detail := fmt.Sprintf("fingerprint=%s similar=%.2f", fingerprint, score)
+				if enforce {
+					s.recordPenaltyAsync(cfg, input, AntiDistillActionFingerprintBlock, AntiDistillRuleFingerprint, cfg.PointsFingerprint, detail, trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes), system, lastUser)
+					s.countBlocked()
+					return &AntiDistillDecision{Blocked: true, StatusCode: http.StatusForbidden, ErrorType: "permission_error", Message: cfg.BlockMessage, Rule: AntiDistillRuleFingerprint, Fingerprint: fingerprint}
+				}
+				s.recordAsync(cfg, input, AntiDistillActionPromptObserve, AntiDistillRuleFingerprint, 0, detail, trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes))
+			}
 		}
 	}
 
@@ -715,7 +764,8 @@ func (s *AntiDistillService) Check(ctx context.Context, c *gin.Context, input An
 	}
 
 	// ⑤ 逐条风险打分：只观察时异步计算（不增加延迟）；配置了拦截阈值时同步计算。
-	if cfg.RiskEnabled {
+	// Claude Code 自己发出的附带请求（会话标题、auto 模式安全分类器、上下文压缩、WebFetch 摘要）只查上面的硬规则。
+	if cfg.RiskEnabled && !isAntiDistillCCSideRequest(input.Body, input.UserAgent) {
 		if enforce && cfg.RiskBlockScore > 0 {
 			return s.assessRisk(ctx, cfg, input, system, lastUser)
 		}
@@ -775,6 +825,9 @@ func (s *AntiDistillService) RecordUpstreamRefusal(state *antiDistillRequestStat
 			if err := s.store.AddFingerprint(ctx, fingerprint, ttl); err != nil {
 				slog.Warn("anti_distill.add_fingerprint_failed", "error", err)
 			}
+			if cfg.RefusalSimilarityEnabled {
+				s.rememberRefusalSignature(ctx, fingerprint, state.excerptFull, ttl)
+			}
 		}
 		pts, note := s.jevPenaltyReview(ctx, cfg, input, cfg.PointsUpstreamRefusal, state.system, state.excerpt)
 		s.record(ctx, cfg, input, AntiDistillActionUpstreamRefusal, AntiDistillRuleUpstreamRefusal, pts, prependAntiDistillNote(note, detail), state.excerpt)
@@ -793,6 +846,13 @@ func (s *AntiDistillService) recordAsync(cfg *AntiDistillConfig, input AntiDisti
 func (s *AntiDistillService) record(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, action, rule string, points int, detail, excerpt string) {
 	total := 0
 	counted := points > 0 && input.UserID > 0 && s.store != nil && cfg.Mode == AntiDistillModeEnforce
+	if counted {
+		var note string
+		points, note = s.dedupeStrike(ctx, cfg, input, points)
+		detail += note
+		counted = points > 0
+	}
+	s.noteDeviceStrike(ctx, cfg, input, action)
 	if counted && s.devicePenaltyApplies(cfg, input) {
 		s.recordDevice(ctx, cfg, input, action, rule, points, detail, excerpt)
 		return
@@ -1230,7 +1290,23 @@ func (s *AntiDistillService) DeleteFingerprint(ctx context.Context, fingerprint 
 	if s.store == nil {
 		return false, errors.New("anti distill store unavailable")
 	}
-	return s.store.DeleteFingerprint(ctx, strings.TrimSpace(fingerprint))
+	fingerprint = strings.TrimSpace(fingerprint)
+	deleted, err := s.store.DeleteFingerprint(ctx, fingerprint)
+	if err != nil {
+		return deleted, err
+	}
+	// 同时删除该提问的近似匹配签名，否则误判的提问仍会按相似度被拦截。
+	if rs := s.refusalStore(); rs != nil && fingerprint != "" {
+		removed, rerr := rs.RemoveRefusalSignatures(ctx, fingerprint)
+		if rerr != nil {
+			return deleted, rerr
+		}
+		if removed {
+			s.refusalSigs.Store(nil)
+			deleted = true
+		}
+	}
+	return deleted, nil
 }
 
 // SetAntiDistillService 由 wire 在构造防蒸馏服务时注入，网关通过内容审核服务拿到它，

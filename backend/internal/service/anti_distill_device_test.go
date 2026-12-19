@@ -113,7 +113,7 @@ func TestAntiDistillJevCannotReduceBatch(t *testing.T) {
 	require.Less(t, adjusted, 55, "非批量请求仍可被 Jev 减分")
 
 	f.svc.jevEvaluate = func(context.Context, string) (float64, error) { return 0.9, nil }
-	adjusted, _ = f.svc.jevReview(context.Background(), rt.cfg, in, antiDistillRiskFeatures{Batch: true}, "s", "q", 55)
+	adjusted, _ = f.svc.jevReview(context.Background(), rt.cfg, in, antiDistillRiskFeatures{Batch: true}, "s", "q2", 55)
 	require.Greater(t, adjusted, 55, "批量请求 Jev 仍可加分")
 }
 
@@ -192,4 +192,68 @@ func TestAntiDistillForgedDeviceFallsBackToUserPoints(t *testing.T) {
 	require.True(t, d.Blocked)
 	pts, _ := f.store.AddPoints(ctx, 374, "", 0, *f.clock, time.Hour*24)
 	require.Equal(t, 3, pts, "伪造身份的请求按用户计分")
+}
+
+func (m *antiDistillMemStore) AddDeviceStrike(_ context.Context, userID int64, deviceID, ask string, at time.Time, window time.Duration) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.strikes == nil {
+		m.strikes = map[string]map[string]time.Time{}
+	}
+	key := fmt.Sprintf("%d:%s", userID, deviceID)
+	set := m.strikes[key]
+	if set == nil {
+		set = map[string]time.Time{}
+		m.strikes[key] = set
+	}
+	for k, t := range set {
+		if t.Before(at.Add(-window)) {
+			delete(set, k)
+		}
+	}
+	set[ask] = at
+	return len(set), nil
+}
+
+func (m *antiDistillMemStore) AddRefusalSignature(_ context.Context, sig string, _ time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.refusalSigs = append(m.refusalSigs, sig)
+	return nil
+}
+
+func (m *antiDistillMemStore) ListRefusalSignatures(context.Context) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.refusalSigs...), nil
+}
+
+func (m *antiDistillMemStore) RiskModelFanout(_ context.Context, scope, key, model string, _ time.Duration) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fanout == nil {
+		m.fanout = map[string]map[string]struct{}{}
+	}
+	k := scope + ":" + key
+	if m.fanout[k] == nil {
+		m.fanout[k] = map[string]struct{}{}
+	}
+	m.fanout[k][model] = struct{}{}
+	return int64(len(m.fanout[k])), nil
+}
+
+func (m *antiDistillMemStore) RemoveRefusalSignatures(_ context.Context, fingerprint string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	kept := m.refusalSigs[:0]
+	removed := false
+	for _, sig := range m.refusalSigs {
+		if strings.HasPrefix(sig, fingerprint+"|") {
+			removed = true
+			continue
+		}
+		kept = append(kept, sig)
+	}
+	m.refusalSigs = kept
+	return removed, nil
 }

@@ -29,7 +29,7 @@ func jevTestFixture(t *testing.T, prob float64, err error) (*antiDistillFixture,
 	calls := 0
 	f.svc.jevEvaluate = func(_ context.Context, state string) (float64, error) {
 		calls++
-		require.Contains(t, state, "[user]")
+		require.Contains(t, state, "[current user request]", "交给 Jev 的是整段对话文档")
 		return prob, err
 	}
 	return f, &calls
@@ -139,7 +139,7 @@ func TestAntiDistillJevFollowUpInEnforceMode(t *testing.T) {
 	require.Contains(t, obs[0].Error, "score=45")
 	require.Contains(t, obs[0].Error, "jev=1.00 jev_adj=+20")
 
-	// 模板复用后本地 60 分（未到拦截线 70）放行；Jev +20 = 80 达到拦截线 → 记为 Jev 判定并计分
+	// 模板复用后本地 60 分（未到拦截线 70）放行；Jev +20 = 80 达到拦截线 → 记为 Jev 判定（默认不计分）
 	for i := 2; i <= 21; i++ {
 		d = f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(batchDistillBody(i), fmt.Sprintf("e-%d", i)))
 		require.Nil(t, d, "已放行的请求不追溯拦截")
@@ -147,8 +147,8 @@ func TestAntiDistillJevFollowUpInEnforceMode(t *testing.T) {
 	flags := jevActionLogs(f, AntiDistillActionRiskJevFlag)
 	require.NotEmpty(t, flags)
 	require.Contains(t, flags[0].Error, "score=80")
-	require.True(t, flags[0].Flagged)
-	require.Positive(t, flags[0].ViolationCount)
+	require.False(t, flags[0].Flagged, "只凭 Jev 判定默认不计分")
+	require.Zero(t, flags[0].ViolationCount)
 	require.Empty(t, jevActionLogs(f, AntiDistillActionRiskBlock))
 }
 
@@ -209,7 +209,7 @@ func TestAntiDistillJevPenaltyReviewSkipsPoints(t *testing.T) {
 	cfg.JevEnabled = true
 	_, err := f.svc.UpdateConfig(context.Background(), *cfg)
 	require.NoError(t, err)
-	d := f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(antiDistillCoTBody, "p-1"))
+	d := f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillCoTInput("p-1"))
 	require.NotNil(t, d)
 	require.True(t, d.Blocked, "拦截不受复核影响")
 	require.Equal(t, 1, *calls)
@@ -246,7 +246,7 @@ func TestAntiDistillJevPenaltyReviewFallbacks(t *testing.T) {
 			cfg.JevPenaltyReview = tc.review
 			_, err := f.svc.UpdateConfig(context.Background(), *cfg)
 			require.NoError(t, err)
-			require.NotNil(t, f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(antiDistillCoTBody, "f-1")))
+			require.NotNil(t, f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillCoTInput("f-1")))
 			require.Equal(t, tc.calls, *calls)
 			logs := jevActionLogs(f, AntiDistillActionPromptBlock)
 			require.Len(t, logs, 1)
@@ -351,7 +351,7 @@ func TestAntiDistillJevSamplePercentDoesNotAffectPenaltyReview(t *testing.T) {
 	cfg.JevSamplePercent = 0
 	_, err := f.svc.UpdateConfig(context.Background(), *cfg)
 	require.NoError(t, err)
-	require.NotNil(t, f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(antiDistillCoTBody, "ps-1")))
+	require.NotNil(t, f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillCoTInput("ps-1")))
 	require.Equal(t, 1, *calls)
 }
 

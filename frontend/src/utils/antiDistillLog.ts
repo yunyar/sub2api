@@ -197,7 +197,12 @@ function describeAntiDistillLogBase(row: ContentModerationLog, t: Translate): An
             minutes: f.minutes || '-',
             until: formatTime(f.until || ''),
             points: f.points || '-',
-          }),
+          }) +
+            (f.reason === 'strikes'
+              ? t('admin.antiDistill.reasons.deviceCooldownStrikes', { count: f.strikes || '-' })
+              : f.reason === 'upstream_refusal'
+                ? t('admin.antiDistill.reasons.deviceCooldownRefusal')
+                : ''),
         }
       }
       if (level === 'charge') {

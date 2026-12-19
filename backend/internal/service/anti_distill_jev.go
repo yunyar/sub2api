@@ -119,25 +119,30 @@ func (s *AntiDistillService) jevReview(ctx context.Context, cfg *AntiDistillConf
 	if !s.jevEligible(cfg, score, lastUser) {
 		return score, ""
 	}
-	if !s.jevSampled(cfg) {
-		return score, ""
-	}
-	if !s.jevQuotaAvailable(ctx, cfg, input.APIKeyID, f.TemplateHash) {
-		return score, ""
-	}
-	p, err := s.evaluateJev(ctx, buildAntiDistillJevState(system, lastUser))
-	if err != nil {
-		if !errors.Is(err, errAntiDistillJevUnavailable) {
-			slog.Warn("anti_distill.jev_failed", "request_id", input.RequestID, "error", err)
+	state := jevStateFor(input, system, lastUser)
+	p, cached := s.jevCache.get(state, s.now())
+	if !cached {
+		if !s.jevSampled(cfg) {
+			return score, ""
 		}
-		return score, ""
+		if !s.jevQuotaAvailable(ctx, cfg, input.APIKeyID, f.TemplateHash) {
+			return score, ""
+		}
+		var err error
+		p, err = s.evaluateJev(ctx, state)
+		if err != nil {
+			if !errors.Is(err, errAntiDistillJevUnavailable) {
+				slog.Warn("anti_distill.jev_failed", "request_id", input.RequestID, "error", err)
+			}
+			return score, ""
+		}
 	}
 	// 概率 0.5 不调整，1.0 加满 JevAdjust，0.0 减满 JevAdjust
 	adj := int(math.Round((p - 0.5) * 2 * float64(cfg.JevAdjust)))
 	if adj < 0 && f.Batch {
 		// 批量特征（模板复用 / 重复提问 / 伪造身份）由跨请求统计得出，Jev 只看单条请求无法判断，
 		// 此时 Jev 只能加分不能减分，避免模板化数据集被逐条“洗白”。
-		return score, fmt.Sprintf(" jev=%.2f jev_adj=+0 jev_batch_floor", p)
+		return score, fmt.Sprintf(" jev=%.2f jev_adj=+0 jev_batch_floor", p) + antiDistillJevCachedNote(cached)
 	}
 	adjusted := score + adj
 	if adjusted < 0 {
@@ -146,7 +151,7 @@ func (s *AntiDistillService) jevReview(ctx context.Context, cfg *AntiDistillConf
 	if adjusted > 100 {
 		adjusted = 100
 	}
-	return adjusted, fmt.Sprintf(" jev=%.2f jev_adj=%+d", p, adj)
+	return adjusted, fmt.Sprintf(" jev=%.2f jev_adj=%+d", p, adj) + antiDistillJevCachedNote(cached)
 }
 
 // jevEligible 判断请求是否落在 Jev 复核区间。
@@ -154,13 +159,25 @@ func (s *AntiDistillService) jevEligible(cfg *AntiDistillConfig, score int, last
 	return cfg.JevEnabled && s.jevEvaluate != nil && score >= cfg.JevMinScore && score <= cfg.JevMaxScore && strings.TrimSpace(lastUser) != ""
 }
 
-// evaluateJev 调用 Jev 并在成功时计入“已复核”统计。
+// evaluateJev 调用 Jev（缓存命中直接返回；相同文档并发时只调用一次），成功时计入“已复核”统计并缓存判决。
 func (s *AntiDistillService) evaluateJev(ctx context.Context, state string) (float64, error) {
-	p, err := s.jevEvaluate(ctx, state)
-	if err == nil {
-		s.countJevReviewed()
+	if p, ok := s.jevCache.get(state, s.now()); ok {
+		return p, nil
 	}
-	return p, err
+	v, err, _ := s.jevCache.sf.Do(antiDistillJevCacheKey(state), func() (any, error) {
+		p, err := s.jevEvaluate(ctx, state)
+		if err != nil {
+			return 0.0, err
+		}
+		s.countJevReviewed()
+		s.jevCache.put(state, p, s.now())
+		return p, nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	p, _ := v.(float64)
+	return p, nil
 }
 
 // jevPenaltyReview 在计违规积分前复核：命中规则的请求 100% 复核，不受日限额与模板抽查限制。
@@ -172,10 +189,11 @@ func (s *AntiDistillService) jevPenaltyReview(ctx context.Context, cfg *AntiDist
 	if strings.TrimSpace(lastUser) == "" && strings.TrimSpace(system) == "" {
 		return points, ""
 	}
-	if s.store != nil {
+	state := jevStateFor(input, system, lastUser)
+	if _, cached := s.jevCache.get(state, s.now()); !cached && s.store != nil {
 		_, _ = s.store.AddHistory(ctx, antiDistillHistoryJev, 0, s.now(), 24*time.Hour)
 	}
-	p, err := s.evaluateJev(ctx, buildAntiDistillJevState(system, lastUser))
+	p, err := s.evaluateJev(ctx, state)
 	if err != nil {
 		if errors.Is(err, errAntiDistillJevUnavailable) {
 			return points, ""
@@ -220,4 +238,11 @@ func (s *AntiDistillService) jevSampled(cfg *AntiDistillConfig) bool {
 		r = s.randFloat
 	}
 	return r()*100 < float64(cfg.JevSamplePercent)
+}
+
+func antiDistillJevCachedNote(cached bool) string {
+	if cached {
+		return " jev_cached"
+	}
+	return ""
 }

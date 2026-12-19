@@ -15,6 +15,9 @@ export interface AntiDistillRiskWeights {
   agent_client: number
   forged_identity: number
   version_mismatch: number
+  think_harvest: number
+  contest_harvest: number
+  model_fanout: number
 }
 
 export interface AntiDistillConfig {
@@ -26,6 +29,8 @@ export interface AntiDistillConfig {
   custom_patterns: string[]
   fingerprint_enabled: boolean
   fingerprint_ttl_days: number
+  /** 上游拒答过的提问，改几个字重发也按近似匹配拦截 */
+  refusal_similarity_enabled: boolean
   block_message: string
   risk_enabled: boolean
   risk_observe_score: number
@@ -33,6 +38,8 @@ export interface AntiDistillConfig {
   risk_window_minutes: number
   risk_template_min: number
   risk_duplicate_min: number
+  /** 同一模板/结构在窗口内发往的不同模型数达到该值即命中 model_fanout（0 关闭） */
+  risk_model_fanout_min: number
   risk_weights: AntiDistillRiskWeights
   points_risk: number
   jev_enabled: boolean
@@ -44,8 +51,16 @@ export interface AntiDistillConfig {
   /** 复核区间内请求交给 Jev 的抽查比例（0-100） */
   jev_sample_percent: number
   jev_penalty_review: boolean
+  /** Jev 单独判定为蒸馏（规则未命中）时是否计积分，默认只记录 */
+  jev_flag_penalty: boolean
   /** 带可信 Claude Code 终端标识的请求按终端累计积分、只暂停该终端 */
   device_penalty_enabled: boolean
+  /** 终端冷却：窗口内被拦截的不同提问数达到该值即暂停该终端（0 关闭） */
+  device_cooldown_strikes: number
+  device_cooldown_window_minutes: number
+  device_cooldown_minutes: number
+  /** 上游拒答时直接冷却该终端 */
+  device_cooldown_on_refusal: boolean
   jev_penalty_min_prob: number
   points_param: number
   points_prompt: number

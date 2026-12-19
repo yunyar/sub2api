@@ -127,6 +127,19 @@ describe('antiDistillLog', () => {
     expect(device.label).toBe('admin.antiDistill.actions.penaltyDeviceSuspend')
     expect(device.reason).toContain('"device":"abababababab"')
     expect(device.reason).toContain('"points":"6"')
+    expect(device.reason).not.toContain('deviceCooldown')
+
+    const cooled = describeAntiDistillLog(
+      row({ action: 'distill_penalty', matched_keyword: 'device_suspend', error: 'level=device_suspend device=abababababababab minutes=30 until=2026-12-13T12:30:00Z points=0 reason=strikes strikes=2' }),
+      t
+    )
+    expect(cooled.reason).toContain('admin.antiDistill.reasons.deviceCooldownStrikes')
+    expect(cooled.reason).toContain('"count":"2"')
+    const refused = describeAntiDistillLog(
+      row({ action: 'distill_penalty', matched_keyword: 'device_suspend', error: 'level=device_suspend device=abababababababab minutes=30 until=2026-12-13T12:30:00Z points=0 reason=upstream_refusal strikes=0' }),
+      t
+    )
+    expect(refused.reason).toContain('admin.antiDistill.reasons.deviceCooldownRefusal')
 
     const charge = describeAntiDistillLog(
       row({ action: 'distill_penalty', matched_keyword: 'charge', error: 'level=charge mode=ladder nth=2 amount=100.00 deducted=80.00 until=- points=15' }),

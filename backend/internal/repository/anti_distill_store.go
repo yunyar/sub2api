@@ -418,3 +418,92 @@ func (s *antiDistillStore) GetDeviceSuspension(ctx context.Context, userID int64
 	}
 	return time.Unix(unix, 0), true, nil
 }
+
+const (
+	antiDistillDeviceStrikePrefix = "anti_distill:dev_strike:"  // ZSET <user_id>:<device_id>，member=提问指纹，score=unix 秒
+	antiDistillRefusalSigKey      = "anti_distill:refusal_sigs" // ZSET member=签名，score=过期 unix 秒
+	antiDistillRefusalSigLimit    = 5000
+	antiDistillRiskModelPrefix    = "anti_distill:risk:model:" // HyperLogLog：模板下出现过的不同模型
+)
+
+// AddDeviceStrike 记录终端一次被拦截的提问并返回窗口内不同提问数（同一提问重复只算一次）。
+func (s *antiDistillStore) AddDeviceStrike(ctx context.Context, userID int64, deviceID, ask string, at time.Time, window time.Duration) (int, error) {
+	if err := s.ready(); err != nil {
+		return 0, err
+	}
+	key := antiDistillDeviceStrikePrefix + antiDistillDeviceKey(userID, deviceID)
+	pipe := s.rdb.TxPipeline()
+	pipe.ZRemRangeByScore(ctx, key, "-inf", strconv.FormatInt(at.Add(-window).Unix(), 10))
+	pipe.ZAdd(ctx, key, redis.Z{Score: float64(at.Unix()), Member: ask})
+	pipe.Expire(ctx, key, window+time.Minute)
+	n := pipe.ZCard(ctx, key)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return 0, err
+	}
+	return int(n.Val()), nil
+}
+
+// AddRefusalSignature 保存上游拒答提问签名；只保留最近 antiDistillRefusalSigLimit 条。
+func (s *antiDistillStore) AddRefusalSignature(ctx context.Context, signature string, ttl time.Duration) error {
+	if err := s.ready(); err != nil {
+		return err
+	}
+	now := time.Now()
+	pipe := s.rdb.TxPipeline()
+	pipe.ZRemRangeByScore(ctx, antiDistillRefusalSigKey, "-inf", strconv.FormatInt(now.Unix(), 10))
+	pipe.ZAdd(ctx, antiDistillRefusalSigKey, redis.Z{Score: float64(now.Add(ttl).Unix()), Member: signature})
+	pipe.ZRemRangeByRank(ctx, antiDistillRefusalSigKey, 0, -antiDistillRefusalSigLimit-1)
+	_, err := pipe.Exec(ctx)
+	return err
+}
+
+// ListRefusalSignatures 返回未过期的拒答签名。
+func (s *antiDistillStore) ListRefusalSignatures(ctx context.Context) ([]string, error) {
+	if err := s.ready(); err != nil {
+		return nil, err
+	}
+	return s.rdb.ZRangeArgs(ctx, redis.ZRangeArgs{
+		Key: antiDistillRefusalSigKey, ByScore: true,
+		Start: strconv.FormatInt(time.Now().Unix(), 10), Stop: "+inf",
+	}).Result()
+}
+
+// RiskModelFanout 记录模板在窗口内被发往的模型并返回不同模型数。
+func (s *antiDistillStore) RiskModelFanout(ctx context.Context, scope, key, model string, window time.Duration) (int64, error) {
+	if err := s.ready(); err != nil {
+		return 0, err
+	}
+	if window <= 0 {
+		window = time.Hour
+	}
+	k := antiDistillRiskModelPrefix + scope + ":" + key
+	pipe := s.rdb.Pipeline()
+	pipe.PFAdd(ctx, k, model)
+	pipe.ExpireNX(ctx, k, window)
+	cnt := pipe.PFCount(ctx, k)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return 0, err
+	}
+	return cnt.Val(), nil
+}
+
+// RemoveRefusalSignatures 删除某个提问指纹对应的全部签名。
+func (s *antiDistillStore) RemoveRefusalSignatures(ctx context.Context, fingerprint string) (bool, error) {
+	if err := s.ready(); err != nil {
+		return false, err
+	}
+	members, err := s.rdb.ZRange(ctx, antiDistillRefusalSigKey, 0, -1).Result()
+	if err != nil {
+		return false, err
+	}
+	var drop []any
+	for _, m := range members {
+		if strings.HasPrefix(m, fingerprint+"|") {
+			drop = append(drop, m)
+		}
+	}
+	if len(drop) == 0 {
+		return false, nil
+	}
+	return true, s.rdb.ZRem(ctx, antiDistillRefusalSigKey, drop...).Err()
+}
