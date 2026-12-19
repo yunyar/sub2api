@@ -37,6 +37,12 @@
   }
   window.happyMotion = {mode, set: setMotion, chosen};
   applyMotion();
+  // Windows（Chrome / Edge 走 Direct3D）上毛玻璃更贵：收敛模糊半径
+  if (/Windows/i.test(nav.userAgent || '') || (nav.userAgentData && /Windows/i.test(nav.userAgentData.platform || ''))) root.classList.add('hp-win');
+  // 切到别的标签 / 最小化时，暂停所有循环动画（CSS 里 .hp-hidden 设为 paused）
+  const syncHidden = () => root.classList.toggle('hp-hidden', document.hidden);
+  document.addEventListener('visibilitychange', syncHidden);
+  syncHidden();
   addEventListener('storage', e => { if (e.key === MOTION_KEY) applyMotion(); });
 
   // 帧率检测只用来「建议」，绝不替用户切换：页面空闲时采 60 帧，中位帧时长超过 25ms（约 40fps 以下）就轻轻提示一次
@@ -191,23 +197,31 @@
 
   /* ================= 花瓣迸发 ================= */
   const PETAL = [['#fff1f5', '#ffb8cc'], ['#ffffff', '#ffd3de'], ['#fff4ec', '#ffc7a8'], ['#f6f0ff', '#d4c4ff'], ['#fffbe8', '#ffe08a']];
+  let livePetals = 0;
+  const MAX_PETALS = 24;
   function burst(x, y, n = 8, spread = 1) {
-    if (reduce) return;
+    if (reduce || document.hidden || document.documentElement.classList.contains('hp-lite')) return;
+    n = Math.min(n, MAX_PETALS - livePetals);
     for (let i = 0; i < n; i++) {
       const [a, b] = PETAL[Math.random() * PETAL.length | 0];
       const p = document.createElement('span');
       p.className = 'hp-petal';
       p.style.cssText = `--a:${a};--b:${b};--w:${7 + Math.random() * 8}px`;
       document.body.appendChild(p);
+      livePetals++;
       const ang = Math.random() * Math.PI * 2, d = (30 + Math.random() * 70) * spread;
       const bx = Math.cos(ang) * d, by = Math.sin(ang) * d * .7 - 24 * spread;
       const fx = bx + (Math.random() - .5) * 90, fy = by + 110 + Math.random() * 120, rot = (Math.random() - .5) * 640;
       const base = `translate(${x}px,${y}px) translate(-50%,-50%)`;
-      p.animate([
+      const anim = p.animate([
         {transform: `${base} scale(.2)`, opacity: 0},
-        {transform: `${base} translate(${bx}px,${by}px) rotate(${rot * .3}deg) rotateX(60deg)`, opacity: 1, offset: .25},
-        {transform: `${base} translate(${fx}px,${fy}px) rotate(${rot}deg) rotateX(380deg)`, opacity: 0}
-      ], {duration: 1500 + Math.random() * 900, easing: 'cubic-bezier(.25,.7,.35,1)', delay: i * 14, fill: 'both'}).onfinish = () => p.remove();
+        {transform: `${base} translate(${bx}px,${by}px) rotate(${rot * .3}deg) scaleX(.5)`, opacity: 1, offset: .25},
+        {transform: `${base} translate(${fx}px,${fy}px) rotate(${rot}deg) scaleX(1)`, opacity: 0}
+      ], {duration: 1500 + Math.random() * 900, easing: 'cubic-bezier(.25,.7,.35,1)', delay: i * 14, fill: 'both'});
+      // fill:'both' 会让动画对象一直持有元素；结束或被取消都要移除元素并释放动画
+      let gone = false;
+      const done = () => { if (gone) return; gone = true; livePetals--; anim.cancel(); p.remove(); };
+      anim.onfinish = done; anim.oncancel = done;
     }
   }
   window.happyBurst = burst;
@@ -353,17 +367,17 @@
     };
     const t0 = performance.now(), dur = from ? 700 : 1300;
     s.active = true; s.mine = fmt(from); node.nodeValue = s.mine;
+    // 兜底：标签页在后台时 rAF 暂停，到点直接写回真实值
+    const guard = setTimeout(() => { if (s.active && node.nodeValue === s.mine) { node.nodeValue = text; s.mine = text; s.active = false; } }, dur + 400);
     const step = now => {
-      if (!s.active) return;
-      if (node.nodeValue !== s.mine) { s.active = false; return; }
+      if (!s.active || !node.isConnected) { s.active = false; clearTimeout(guard); return; }
+      if (node.nodeValue !== s.mine) { s.active = false; clearTimeout(guard); return; }
       const k = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - k, 4);
       s.mine = k < 1 ? fmt(from + (target - from) * e) : text;
       node.nodeValue = s.mine;
-      if (k < 1) raf(step); else s.active = false;
+      if (k < 1) raf(step); else { s.active = false; clearTimeout(guard); }
     };
     raf(step);
-    // 兜底：标签页在后台时 rAF 暂停，到点直接写回真实值
-    setTimeout(() => { if (s.active && node.nodeValue === s.mine) { node.nodeValue = text; s.mine = text; s.active = false; } }, dur + 400);
   }
   // 倒计时 / 时间 / 日期（如 29:58、2026-11-20）不做数字滚动，否则每秒改写都会被动画打乱
   function maybeCount(node) {
@@ -392,14 +406,19 @@
 
   /* ================= 卡片：聚光 + 轻微倾斜 ================= */
   if (fine) {
-    let tiltEl = null, lastEvent = null, moveQueued = false;
+    let tiltEl = null, lastEvent = null, moveQueued = false, rectEl = null, rectCache = null;
     const untilt = () => { if (tiltEl) { tiltEl.style.transform = ''; tiltEl.style.willChange = ''; tiltEl = null; } };
+    // 卡片尺寸只在进入卡片 / 滚动 / 窗口变化后重新读取一次，鼠标在卡片内移动不再每帧触发布局读取
+    const forgetRect = () => { rectEl = null; rectCache = null; };
+    addEventListener('scroll', forgetRect, {passive: true, capture: true});
+    addEventListener('resize', forgetRect, {passive: true});
     const onPointer = e => {
       if (document.documentElement.classList.contains('hp-lite')) { untilt(); return; }
       const card = e.target.closest && e.target.closest('#app .card, #app .stat-card, .hp-hello');
       if (tiltEl && tiltEl !== card) untilt();
-      if (!card) return;
-      const r = card.getBoundingClientRect();
+      if (!card) { forgetRect(); return; }
+      if (rectEl !== card) { rectEl = card; rectCache = card.getBoundingClientRect(); }
+      const r = rectCache;
       card.style.setProperty('--hp-mx', (e.clientX - r.left) + 'px');
       card.style.setProperty('--hp-my', (e.clientY - r.top) + 'px');
       if (!reduce && r.height < 200 && r.width < 520 && card.closest('.grid')) {
@@ -415,7 +434,7 @@
       moveQueued = true;
       raf(() => { moveQueued = false; onPointer(lastEvent); });
     }, {passive: true});
-    document.addEventListener('pointerleave', e => { if (e.target === tiltEl) untilt(); }, true);
+    document.addEventListener('pointerleave', e => { if (e.target === tiltEl) untilt(); if (e.target === rectEl) forgetRect(); }, true);
   }
 
   /* ================= 按钮花瓣 / 复制撒花 ================= */
@@ -481,9 +500,11 @@
   }
 
   /* ================= 调度 ================= */
-  let pending = false;
+  let pending = false, pendingWhileHidden = false;
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && pendingWhileHidden) { pendingWhileHidden = false; schedule(); } });
   function scan() {
     pending = false;
+    if (document.hidden) { pendingWhileHidden = true; return; }
     placePill(false);
     dashBanner();
     scanNumbers();
@@ -546,7 +567,7 @@
   const colorAt = (t, a) => {               // t 任意实数，沿色环循环
     const n = PAL.length, x = ((t % n) + n) % n, i = Math.floor(x), f = x - i;
     const A = PAL[i], B = PAL[(i + 1) % n];
-    return `rgba(${A.map((v, k) => Math.round(v + (B[k] - v) * f)).join(',')},${a})`;
+    return `rgba(${Math.round(A[0] + (B[0] - A[0]) * f)},${Math.round(A[1] + (B[1] - A[1]) * f)},${Math.round(A[2] + (B[2] - A[2]) * f)},${a.toFixed(2)})`;
   };
 
   let cv, ctx, W = 0, H = 0, D = 1, running = false, lastMove = 0;
@@ -554,6 +575,10 @@
   // 低性能模式（html.hp-lite）下整个流光层停用
   const lite = () => document.documentElement.classList.contains('hp-lite');
   const radii = new WeakMap();
+  // 布局版本号：滚动 / 窗口变化时 +1，光带才重新测量元素轮廓
+  let layoutEpoch = 0;
+  addEventListener('scroll', () => { layoutEpoch++; }, {passive: true, capture: true});
+  addEventListener('resize', () => { layoutEpoch++; }, {passive: true});
 
   /* ---------- 边框光 ---------- */
   const FRAME = 'button,a.btn,.btn,input,textarea,select,.card,.stat-card,.card-glass,.glass,.badge,.chip,.pill,[role="button"],.sidebar-link';
@@ -564,6 +589,21 @@
   const ripples = [];
 
   function init() {
+    if (!fine) {
+      // 触屏设备只保留点按涟漪，画布按需创建
+      addEventListener('pointerdown', onDown, {passive: true});
+      return;
+    }
+    ensureCanvas();
+    addEventListener('pointermove', onMove, {passive: true});
+    document.addEventListener('pointerleave', () => { mouse.seen = false; edges.forEach(e => e.on = false); kick(); });
+    // 滚动时卡片移动，光带要跟着重画
+    addEventListener('scroll', () => { if (edges.length) { lastMove = performance.now(); kick(); } }, {passive: true, capture: true});
+    addEventListener('pointerdown', onDown, {passive: true});
+  }
+  let resizeTimer = 0;
+  function ensureCanvas() {
+    if (cv) return;
     cv = document.createElement('canvas');
     cv.className = 'happy-glow-layer';
     cv.setAttribute('aria-hidden', 'true');
@@ -571,21 +611,16 @@
     document.body.appendChild(cv);
     ctx = cv.getContext('2d');
     resize();
-    addEventListener('resize', resize);
-    if (fine) {
-      addEventListener('pointermove', onMove, {passive: true});
-      document.addEventListener('pointerleave', () => { mouse.seen = false; edges.forEach(e => e.on = false); kick(); });
-      // 滚动时卡片移动，光带要跟着重画
-      addEventListener('scroll', () => { if (edges.length) { lastMove = performance.now(); kick(); } }, {passive: true, capture: true});
-    }
-    addEventListener('pointerdown', onDown, {passive: true});
+    addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(resize, 120); }, {passive: true});
   }
   function resize() {
     D = Math.min(devicePixelRatio || 1, 2);
     W = innerWidth; H = innerHeight;
     cv.width = W * D; cv.height = H * D;
   }
-  const kick = () => { if (!running) { running = true; requestAnimationFrame(frame); } };
+  const kick = () => { if (!running && !document.hidden) { ensureCanvas(); running = true; requestAnimationFrame(frame); } };
+  // 页面隐藏时清空所有光带 / 涟漪，回到前台时不会补画一大串过期动画
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { edges.length = 0; ripples.length = 0; } });
 
   function onMove(e) {
     if (lite()) return;
@@ -664,19 +699,25 @@
       if (!e.on && e.a < .02) { edges.splice(j, 1); continue; }
       alive = true;
       if (!e.on || e.a < .98) busy = true;
-      const tr = track(e.el); if (!tr) continue;
+      if (!e.tr || e.trAt !== layoutEpoch) { e.tr = track(e.el); e.trAt = layoutEpoch; }
+      const tr = e.tr; if (!tr) continue;
       // 沿最短方向滑向鼠标最近点
       if (e.on) { let d = tr.near(mouse.x, mouse.y) - e.s; d -= Math.round(d / tr.P) * tr.P; e.s += d * .22; if (Math.abs(d) > .5) busy = true; }
-      const len = Math.min(tr.P * .32, 170), steps = 36, hue = now / 2400;
+      // 18 段足够平滑（原 36 段 × 2 次描边 = 每条光带每帧 72 次绘制调用）
+      const len = Math.min(tr.P * .32, 170), steps = 18, hue = now / 2400;
       ctx.lineCap = 'round';
+      let [px, py] = tr.at(e.s - len / 2);
       for (let i = 0; i < steps; i++) {
-        const t0 = i / steps, t1 = (i + 1) / steps, tm = (t0 + t1) / 2;
-        const [x0, y0] = tr.at(e.s - len / 2 + len * t0), [x1, y1] = tr.at(e.s - len / 2 + len * t1);
+        const t1 = (i + 1) / steps, tm = (i + .5) / steps;
+        const [x1, y1] = tr.at(e.s - len / 2 + len * t1);
         const prof = Math.pow(Math.sin(Math.PI * tm), 1.6) * e.a;
-        // 用一道宽而淡的描边代替 shadowBlur（shadowBlur 每段都要做一次高斯模糊，很耗 GPU）
-        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1);
-        ctx.strokeStyle = colorAt(hue + tm * 2.2, .28 * prof); ctx.lineWidth = 7; ctx.stroke();
-        ctx.strokeStyle = colorAt(hue + tm * 2.2, .95 * prof); ctx.lineWidth = 2.2; ctx.stroke();
+        if (prof > .02) {
+          // 用一道宽而淡的描边代替 shadowBlur（shadowBlur 每段都要做一次高斯模糊，很耗 GPU）
+          ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(x1, y1);
+          ctx.strokeStyle = colorAt(hue + tm * 2.2, .28 * prof); ctx.lineWidth = 7; ctx.stroke();
+          ctx.strokeStyle = colorAt(hue + tm * 2.2, .95 * prof); ctx.lineWidth = 2.2; ctx.stroke();
+        }
+        px = x1; py = y1;
       }
     }
     return {alive, busy};
@@ -696,6 +737,7 @@
   }
 
   function frame(now) {
+    if (document.hidden) { running = false; return; }
     ctx.setTransform(D, 0, 0, D, 0, 0);
     ctx.clearRect(0, 0, W, H);
     const {alive, busy} = drawEdges(now), c = drawRipples(now);

@@ -310,11 +310,14 @@ body{background:var(--hp-bg) !important}
 .hp-aurora i:nth-child(4){background:radial-gradient(circle,rgba(255,214,120,.7) 0,rgba(255,214,120,.25) 35%,transparent 68%);right:-14vmax;bottom:-30vmax}
 :root.dark .hp-aurora{opacity:.32}
 .hp-grain{position:fixed;inset:0;z-index:-1;pointer-events:none;opacity:.045;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
-.hp-rain{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden}
+.hp-rain{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden;contain:strict}
 .hp-rain i{position:absolute;top:-40px;left:var(--x);width:var(--w);height:calc(var(--w) * 1.3);opacity:.7;border-radius:100% 0 100% 0/100% 0 100% 0;
   background:linear-gradient(135deg,var(--a),var(--b));animation:hp-fall var(--t) linear infinite;animation-delay:var(--dl)}
-@keyframes hp-fall{0%{transform:translate(0,0) rotate(0) rotateX(0);opacity:0}8%{opacity:.75}
-  50%{transform:translate(var(--sx),55vh) rotate(170deg) rotateX(330deg)}92%{opacity:.6}100%{transform:translate(0,110vh) rotate(340deg) rotateX(660deg);opacity:0}}
+@keyframes hp-fall{0%{transform:translate(0,0) rotate(0) scaleX(1);opacity:0}8%{opacity:.75}
+  25%{transform:translate(calc(var(--sx) * .5),27vh) rotate(85deg) scaleX(.35)}
+  50%{transform:translate(var(--sx),55vh) rotate(170deg) scaleX(1)}
+  75%{transform:translate(calc(var(--sx) * .5),82vh) rotate(255deg) scaleX(.35)}92%{opacity:.6}
+  100%{transform:translate(0,110vh) rotate(340deg) scaleX(1);opacity:0}}
 
 /* 原有的纯色/渐变底和装饰光斑让位给极光背景 */
 #app .min-h-screen.bg-gray-50,
@@ -372,7 +375,8 @@ body{background:var(--hp-bg) !important}
 #app .page-title{font-size:30px !important;line-height:1.2 !important;font-weight:800 !important;letter-spacing:-.03em !important;color:var(--hp-ink) !important}
 #app .page-description{color:var(--hp-ink-3) !important}
 #app .text-gradient{background:linear-gradient(100deg,#ff9a6b,#ff7fa6 35%,#b38cff 70%,#5fc8e8) !important;background-size:200% auto !important;
-  -webkit-background-clip:text !important;background-clip:text !important;color:transparent !important;animation:hp-shine 8s linear infinite}
+  -webkit-background-clip:text !important;background-clip:text !important;color:transparent !important;transition:background-position 1.6s ease}
+#app .text-gradient:hover{background-position:100% center !important}
 @keyframes hp-shine{to{background-position:200% center}}
 #app .stat-value{letter-spacing:-.03em !important;font-variant-numeric:tabular-nums}
 #app .stat-label{color:var(--hp-ink-3) !important}
@@ -462,8 +466,10 @@ body{background:var(--hp-bg) !important}
 /* Logo 换成会呼吸的花 */
 .hp-logo-flower{display:block;width:100%;height:100%;padding:6%}
 .hp-logo-flower svg{width:100%;height:100%;overflow:visible}
-.hp-logo-flower .spin{animation:hp-spin 50s linear infinite}
-.hp-logo-flower .layer{animation:hp-breathe 6s ease-in-out infinite}
+.hp-logo-flower{contain:layout paint}
+.hp-logo-flower .spin{animation:hp-spin 50s linear infinite;transform-box:fill-box;transform-origin:center}
+.hp-logo-flower .layer{transition:transform .8s cubic-bezier(.34,1.4,.5,1)}
+.hp-logo-flower:hover .layer{transform:scale(1.06)}
 #app .sidebar-logo,#app .inline-flex.h-16.w-16.rounded-2xl{background:linear-gradient(140deg,#fff,#fff1f4) !important;box-shadow:0 10px 24px -10px rgba(240,104,140,.5),inset 0 0 0 1px rgba(255,255,255,.9) !important}
 @keyframes hp-spin{to{transform:rotate(360deg)}}
 @keyframes hp-breathe{0%,100%{transform:scale(.95)}50%{transform:scale(1.04)}}
@@ -528,8 +534,9 @@ body{background:var(--hp-bg) !important}
 /* ---------- 进度条：流光 ---------- */
 #app .h-1\.5.rounded-full > div,#app .h-2.rounded-full > div,#app .progress > div{
   background:linear-gradient(90deg,#ffb38a,#ff8fab 45%,#b9a7ff) !important;position:relative;overflow:hidden}
-#app .h-1\.5.rounded-full > div::after,#app .h-2.rounded-full > div::after,#app .progress > div::after{content:"";position:absolute;inset:0;
-  background:linear-gradient(100deg,transparent 30%,rgba(255,255,255,.75) 50%,transparent 70%);background-size:200% 100%;animation:hp-flowbar 2.4s linear infinite}
+#app .h-1\.5.rounded-full > div::after,#app .h-2.rounded-full > div::after,#app .progress > div::after{content:"";position:absolute;top:0;bottom:0;left:0;width:50%;
+  background:linear-gradient(100deg,transparent,rgba(255,255,255,.75) 50%,transparent);animation:hp-glint 2.4s linear infinite}
+@keyframes hp-glint{from{transform:translateX(-100%)}to{transform:translateX(200%)}}
 @keyframes hp-flowbar{from{background-position:150% 0}to{background-position:-50% 0}}
 
 /* ---------- 仪表盘问候横幅 ---------- */
@@ -544,7 +551,8 @@ body{background:var(--hp-bg) !important}
 .hp-hello::before{content:"";position:absolute;inset:-1px;border-radius:inherit;padding:1.5px;z-index:-1;
   background:conic-gradient(from var(--hp-ang,0deg),#ffb38a,#ff8fab,#b9a7ff,#7ad7c0,#ffd76a,#ffb38a);
   -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;
-  opacity:.75;animation:hp-ring 8s linear infinite}
+  opacity:.75;transition:--hp-ang 2.4s cubic-bezier(.2,.8,.2,1)}
+.hp-hello:hover::before{--hp-ang:180deg}
 @property --hp-ang{syntax:"<angle>";inherits:false;initial-value:0deg}
 @keyframes hp-ring{to{--hp-ang:360deg}}
 .hp-hello-eyebrow{font-size:12px;font-weight:600;letter-spacing:.22em;color:#a0717e;margin:0 0 8px}
@@ -600,9 +608,10 @@ body{background:var(--hp-bg) !important}
 
 /* ---------- 顶栏：底部流光细线 ---------- */
 #app header.glass{position:sticky}
-#app header.glass::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;pointer-events:none;
+#app header.glass::after{content:"";position:absolute;left:0;bottom:-1px;width:50%;height:1px;pointer-events:none;
   background:linear-gradient(90deg,transparent,rgba(255,143,171,.7),rgba(185,167,255,.7),rgba(122,215,192,.7),transparent);
-  background-size:200% 100%;animation:hp-flowbar 6s linear infinite;opacity:.8}
+  animation:hp-glint 6s linear infinite;opacity:.8}
+#app header.glass{overflow-x:clip}
 
 /* ---------- 头像：渐变光环 ---------- */
 #app header .rounded-full.bg-gradient-to-br{box-shadow:0 0 0 2px #fff,0 0 0 4px rgba(255,143,171,.5) !important;background:linear-gradient(135deg,#ffb38a,#ff8fab 50%,#b9a7ff) !important}
@@ -902,3 +911,23 @@ body > div.fixed.right-4.top-4 .bg-blue-500{background:linear-gradient(90deg,#b9
 /* 时间范围里的快捷项 / 输入框随玻璃 */
 #app .date-picker-dropdown .date-picker-divider{background:var(--hp-hair) !important}
 :root.hp-lite .select-dropdown-portal{-webkit-backdrop-filter:none !important;backdrop-filter:none !important;background:var(--hp-glass-solid) !important}
+
+
+/* ==========================================================
+ * 性能：Windows 完整模式掉帧专项
+ * 背景：Windows 上 Chrome / Edge 走 ANGLE → Direct3D 11，backdrop-filter 的模糊每帧都要重新采样
+ * 它下面的全部像素；页面上任何一个元素在动（哪怕是 1px 的流光线），整块模糊区域都要跟着重算。
+ * 所以完整模式的关键是：静止时不产生任何重绘，动的东西只用 transform / opacity（交给合成器）。
+ * ========================================================== */
+
+/* 页面被隐藏（切换标签、最小化）时暂停所有循环动画 */
+:root.hp-hidden *,:root.hp-hidden *::before,:root.hp-hidden *::after{animation-play-state:paused !important}
+
+/* 毛玻璃半径：Windows 上模糊采样随半径平方增长，18px → 14px 视觉差别很小，开销约降四成 */
+:root.hp-win{--hp-blur:blur(14px) saturate(165%)}
+
+/* 卡片悬停聚光只在鼠标真正在卡片上时才启用；离开后回到纯玻璃，不再保留一个巨大的径向渐变 */
+#app .card:not(:hover),#app .stat-card:not(:hover){--hp-mx:-999px;--hp-my:-999px}
+
+/* 长列表 / 表格行：离屏部分不渲染（不影响滚动条与查找） */
+#app main .card table tbody tr{content-visibility:auto;contain-intrinsic-size:auto 44px}
