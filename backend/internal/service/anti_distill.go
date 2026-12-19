@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"sync"
@@ -82,6 +83,10 @@ type AntiDistillConfig struct {
 	JevAdjust           int  `json:"jev_adjust"`
 	JevDailyLimit       int  `json:"jev_daily_limit"`
 	JevPerTemplateLimit int  `json:"jev_per_template_limit"`
+	// JevSamplePercent 是复核区间内的请求交给 Jev 的抽查比例（0-100，默认 100 即全部复核）。
+	// 想覆盖更多流量时可同时放宽复核区间（例如最低分设为 0），再用比例控制调用量。
+	// 扣分前复核（JevPenaltyReview）不受此比例影响，始终 100%。
+	JevSamplePercent int `json:"jev_sample_percent"`
 	// JevPenaltyReview 开启后，命中提示词规则、指纹重放、风险分拦截或上游拒答、准备计违规积分的请求
 	// 全部（不受日限额与模板抽查限制）先交给 Jev 复核：概率低于 JevPenaltyMinProb% 时只记录不计分。
 	// 拦截本身不受影响；Jev 不可用时按原规则计分。
@@ -158,6 +163,7 @@ func DefaultAntiDistillConfig() *AntiDistillConfig {
 		JevPerTemplateLimit:    3,
 		JevPenaltyReview:       true,
 		JevPenaltyMinProb:      50,
+		JevSamplePercent:       100,
 		PointsParam:            1,
 		PointsPrompt:           2,
 		PointsFingerprint:      2,
@@ -225,6 +231,7 @@ func (cfg *AntiDistillConfig) normalize() {
 	clampAntiDistillInt(&cfg.JevDailyLimit, 1, 1000000)
 	clampAntiDistillInt(&cfg.JevPerTemplateLimit, 1, 1000)
 	clampAntiDistillInt(&cfg.JevPenaltyMinProb, 0, 100)
+	clampAntiDistillInt(&cfg.JevSamplePercent, 0, 100)
 	cfg.ExemptUserIDs = normalizeInt64IDs(cfg.ExemptUserIDs)
 	if cfg.FingerprintTTLDays <= 0 {
 		cfg.FingerprintTTLDays = def.FingerprintTTLDays
@@ -450,6 +457,8 @@ type AntiDistillService struct {
 	contentModeration *ContentModerationService
 	// jevEvaluate 调用 TypeSafe Jev 返回 0-1 概率，测试中替换。
 	jevEvaluate func(ctx context.Context, state string) (float64, error)
+	// randFloat 返回 [0,1) 随机数，用于 Jev 抽查比例；测试中替换。
+	randFloat func() float64
 
 	// goAsync 执行副作用（落日志、积分、邮件、暂停、扣款），测试中替换为同步执行。
 	goAsync func(func(context.Context))
@@ -485,6 +494,7 @@ func NewAntiDistillService(
 		accountRepo:          accountRepo,
 		contentModeration:    contentModeration,
 		now:                  time.Now,
+		randFloat:            rand.Float64,
 	}
 	svc.jevEvaluate = svc.defaultJevEvaluate
 	svc.goAsync = func(fn func(context.Context)) {

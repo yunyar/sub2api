@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"time"
@@ -118,6 +119,9 @@ func (s *AntiDistillService) jevReview(ctx context.Context, cfg *AntiDistillConf
 	if !s.jevEligible(cfg, score, lastUser) {
 		return score, ""
 	}
+	if !s.jevSampled(cfg) {
+		return score, ""
+	}
 	if !s.jevQuotaAvailable(ctx, cfg, input.APIKeyID, f.TemplateHash) {
 		return score, ""
 	}
@@ -196,4 +200,19 @@ func prependAntiDistillNote(note, detail string) string {
 		return detail
 	}
 	return note + " " + detail
+}
+
+// jevSampled 按管理员设置的抽查比例决定本次灰区请求是否交给 Jev（不消耗限额）。
+func (s *AntiDistillService) jevSampled(cfg *AntiDistillConfig) bool {
+	switch {
+	case cfg.JevSamplePercent >= 100:
+		return true
+	case cfg.JevSamplePercent <= 0:
+		return false
+	}
+	r := rand.Float64
+	if s.randFloat != nil {
+		r = s.randFloat
+	}
+	return r()*100 < float64(cfg.JevSamplePercent)
 }

@@ -60,6 +60,7 @@ export function fromAntiDistillForm(form: AntiDistillForm): AntiDistillConfig {
     jev_adjust: num(form.jev_adjust),
     jev_daily_limit: num(form.jev_daily_limit),
     jev_per_template_limit: num(form.jev_per_template_limit),
+    jev_sample_percent: num(form.jev_sample_percent),
     jev_penalty_min_prob: num(form.jev_penalty_min_prob),
     risk_observe_score: num(form.risk_observe_score),
     risk_block_score: num(form.risk_block_score),

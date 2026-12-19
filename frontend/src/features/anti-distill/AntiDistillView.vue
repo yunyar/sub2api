@@ -44,7 +44,9 @@
         <button type="button" class="card p-5 text-left transition hover:ring-2 hover:ring-indigo-200 dark:hover:ring-indigo-900/50" data-test="stat-jev-card" @click="filterRecords('distill_jev')">
           <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.stats.jevReviewed') }}</p>
           <p class="mt-2 text-2xl font-semibold text-indigo-600 dark:text-indigo-400" data-test="stat-jev">{{ selectedStats.jev_reviewed }}</p>
-          <p class="text-xs text-gray-400">{{ statsRangeLabel }}</p>
+          <p class="text-xs text-gray-400" data-test="stat-jev-ratio">
+            {{ statsRangeLabel }} · {{ t('admin.antiDistill.stats.jevRatio', { ratio: jevRatio }) }}
+          </p>
         </button>
         <div class="card p-5">
           <p class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.stats.suspended') }}</p>
@@ -146,7 +148,7 @@
               </div>
               <Toggle v-model="form.jev_enabled" />
             </div>
-            <div class="grid grid-cols-1 gap-4 sm:grid-cols-3 lg:grid-cols-5">
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-3 lg:grid-cols-6">
               <div v-for="field in jevFields" :key="field.key">
                 <label class="input-label">{{ t(field.label) }}</label>
                 <input v-model.number="form[field.key]" type="number" :min="field.min" :max="field.max" class="input" />
@@ -422,6 +424,7 @@ const riskFields: FieldDef[] = [
 const jevReady = computed(() => (status.value?.jev_keys || 0) > 0 || (status.value?.jev_accounts || 0) > 0)
 
 const jevFields: FieldDef[] = [
+  { key: 'jev_sample_percent', label: 'admin.antiDistill.fields.jevSamplePercent', hint: 'admin.antiDistill.fields.jevSamplePercentHint', min: 0, max: 100 },
   { key: 'jev_min_score', label: 'admin.antiDistill.fields.jevMinScore', min: 0, max: 100 },
   { key: 'jev_max_score', label: 'admin.antiDistill.fields.jevMaxScore', min: 0, max: 100 },
   { key: 'jev_adjust', label: 'admin.antiDistill.fields.jevAdjust', hint: 'admin.antiDistill.fields.jevAdjustHint', min: 0, max: 50 },
@@ -526,6 +529,13 @@ const selectedStats = computed(() => {
   }
   const day = statsRange.value === 'today' ? days[0] : days.find((d) => d.date === statsRange.value) || days[0]
   return { checked: day.checked, blocked: day.blocked, jev_reviewed: day.jev_reviewed }
+})
+
+const jevRatio = computed(() => {
+  const checked = selectedStats.value.checked
+  if (!checked) return '0'
+  const pct = (selectedStats.value.jev_reviewed / checked) * 100
+  return pct >= 10 ? pct.toFixed(0) : pct.toFixed(1)
 })
 
 const statsRangeLabel = computed(() => {

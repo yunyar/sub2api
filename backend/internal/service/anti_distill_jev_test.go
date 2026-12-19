@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/stretchr/testify/require"
@@ -298,4 +299,63 @@ func TestBuildAntiDistillJevStateTruncates(t *testing.T) {
 	state := buildAntiDistillJevState(strings.Repeat("s", 5000), strings.Repeat("u", 9000))
 	require.Contains(t, state, "[system]")
 	require.Less(t, len([]rune(state)), antiDistillJevSystemRunes+antiDistillJevUserRunes+50)
+}
+
+// 管理员设置的抽查比例只影响灰区复核：按比例抽取，不抽中的请求不调用 Jev、不占限额。
+func TestAntiDistillJevSamplePercent(t *testing.T) {
+	cases := []struct {
+		name    string
+		percent int
+		rolls   []float64
+		calls   int
+	}{
+		{name: "100% reviews all", percent: 100, rolls: []float64{0.99, 0.99, 0.99, 0.99}, calls: 4},
+		{name: "0% reviews none", percent: 0, rolls: []float64{0, 0, 0, 0}, calls: 0},
+		{name: "25% samples by roll", percent: 25, rolls: []float64{0.10, 0.30, 0.24, 0.90}, calls: 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, calls := jevTestFixture(t, 1.0, nil)
+			cfg, err := f.svc.GetConfig(context.Background())
+			require.NoError(t, err)
+			cfg.JevSamplePercent = tc.percent
+			_, err = f.svc.UpdateConfig(context.Background(), *cfg)
+			require.NoError(t, err)
+			i := 0
+			f.svc.randFloat = func() float64 {
+				v := tc.rolls[i%len(tc.rolls)]
+				i++
+				return v
+			}
+			for n := range tc.rolls {
+				f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(batchDistillBody(n), fmt.Sprintf("s-%d", n)))
+			}
+			require.Equal(t, tc.calls, *calls)
+			used, err := f.store.HistoryCount(context.Background(), antiDistillHistoryJev, 0, f.svc.now(), 24*time.Hour)
+			require.NoError(t, err)
+			require.Equal(t, tc.calls, used, "未抽中的请求不占日限额")
+		})
+	}
+}
+
+// 抽查比例不影响扣分前复核：命中规则准备计分的请求仍然 100% 复核。
+func TestAntiDistillJevSamplePercentDoesNotAffectPenaltyReview(t *testing.T) {
+	f, calls := jevTestFixture(t, 0.9, nil)
+	cfg := DefaultAntiDistillConfig()
+	cfg.Mode = AntiDistillModeEnforce
+	cfg.JevEnabled = true
+	cfg.JevSamplePercent = 0
+	_, err := f.svc.UpdateConfig(context.Background(), *cfg)
+	require.NoError(t, err)
+	require.NotNil(t, f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(antiDistillCoTBody, "ps-1")))
+	require.Equal(t, 1, *calls)
+}
+
+func TestAntiDistillJevSamplePercentDefaultsTo100ForOldConfig(t *testing.T) {
+	cfg, err := parseAntiDistillConfig(`{"enabled":true,"jev_enabled":true}`)
+	require.NoError(t, err)
+	require.Equal(t, 100, cfg.JevSamplePercent)
+	cfg, err = parseAntiDistillConfig(`{"jev_sample_percent":150}`)
+	require.NoError(t, err)
+	require.Equal(t, 100, cfg.JevSamplePercent)
 }

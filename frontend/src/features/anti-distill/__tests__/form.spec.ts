@@ -28,6 +28,7 @@ const config: AntiDistillConfig = {
   jev_adjust: 20,
   jev_daily_limit: 2000,
   jev_per_template_limit: 3,
+  jev_sample_percent: 100,
   jev_penalty_review: true,
   jev_penalty_min_prob: 50,
   points_param: 1,

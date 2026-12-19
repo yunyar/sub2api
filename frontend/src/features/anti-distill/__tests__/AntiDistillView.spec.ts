@@ -58,6 +58,7 @@ const config = (): AntiDistillConfig => ({
   jev_adjust: 20,
   jev_daily_limit: 2000,
   jev_per_template_limit: 3,
+  jev_sample_percent: 100,
   jev_penalty_review: true,
   jev_penalty_min_prob: 50,
   points_param: 1,
@@ -180,6 +181,7 @@ describe('AntiDistillView', () => {
     expect(wrapper.get('[data-test="stat-checked"]').text()).toBe('500')
     expect(wrapper.get('[data-test="stat-blocked"]').text()).toBe('12')
     expect(wrapper.get('[data-test="stat-jev"]').text()).toBe('40')
+    expect(wrapper.get('[data-test="stat-jev-ratio"]').text()).toContain('admin.antiDistill.stats.jevRatio{"ratio":"8.0"}')
 
     await wrapper.get('[data-test="stat-jev-card"]').trigger('click')
     await flushPromises()

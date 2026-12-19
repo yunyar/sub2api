@@ -39,6 +39,8 @@ export interface AntiDistillConfig {
   jev_adjust: number
   jev_daily_limit: number
   jev_per_template_limit: number
+  /** 复核区间内请求交给 Jev 的抽查比例（0-100） */
+  jev_sample_percent: number
   jev_penalty_review: boolean
   jev_penalty_min_prob: number
   points_param: number
