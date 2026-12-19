@@ -187,6 +187,19 @@ function describeAntiDistillLogBase(row: ContentModerationLog, t: Translate): An
           }) + (f.stacked === 'true' ? t('admin.antiDistill.reasons.stacked') : ''),
         }
       }
+      if (level === 'device_suspend') {
+        return {
+          ...base,
+          tone: 'suspend',
+          label: t('admin.antiDistill.actions.penaltyDeviceSuspend'),
+          reason: t('admin.antiDistill.reasons.deviceSuspend', {
+            device: (f.device || '-').slice(0, 12),
+            minutes: f.minutes || '-',
+            until: formatTime(f.until || ''),
+            points: f.points || '-',
+          }),
+        }
+      }
       if (level === 'charge') {
         return {
           ...base,

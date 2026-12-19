@@ -13,6 +13,8 @@ export interface AntiDistillRiskWeights {
   cache_control: number
   multi_turn: number
   agent_client: number
+  forged_identity: number
+  version_mismatch: number
 }
 
 export interface AntiDistillConfig {
@@ -42,6 +44,8 @@ export interface AntiDistillConfig {
   /** 复核区间内请求交给 Jev 的抽查比例（0-100） */
   jev_sample_percent: number
   jev_penalty_review: boolean
+  /** 带可信 Claude Code 终端标识的请求按终端累计积分、只暂停该终端 */
+  device_penalty_enabled: boolean
   jev_penalty_min_prob: number
   points_param: number
   points_prompt: number

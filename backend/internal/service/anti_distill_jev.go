@@ -134,6 +134,11 @@ func (s *AntiDistillService) jevReview(ctx context.Context, cfg *AntiDistillConf
 	}
 	// 概率 0.5 不调整，1.0 加满 JevAdjust，0.0 减满 JevAdjust
 	adj := int(math.Round((p - 0.5) * 2 * float64(cfg.JevAdjust)))
+	if adj < 0 && f.Batch {
+		// 批量特征（模板复用 / 重复提问 / 伪造身份）由跨请求统计得出，Jev 只看单条请求无法判断，
+		// 此时 Jev 只能加分不能减分，避免模板化数据集被逐条“洗白”。
+		return score, fmt.Sprintf(" jev=%.2f jev_adj=+0 jev_batch_floor", p)
+	}
 	adjusted := score + adj
 	if adjusted < 0 {
 		adjusted = 0

@@ -39,6 +39,8 @@ const (
 	AntiDistillLevelWarn    = "warn"
 	AntiDistillLevelSuspend = "suspend"
 	AntiDistillLevelCharge  = "charge"
+	// AntiDistillLevelDeviceSuspend 只暂停单个终端（device_id），不影响同一用户下的其他终端。
+	AntiDistillLevelDeviceSuspend = "device_suspend"
 
 	antiDistillConfigTTL          = 15 * time.Second
 	antiDistillHistoryEmail       = "email"
@@ -131,6 +133,11 @@ type AntiDistillConfig struct {
 	ChargeSuspendHours     int       `json:"charge_suspend_hours"` // 0 表示扣款后不额外暂停
 	ResetPointsAfterCharge bool      `json:"reset_points_after_charge"`
 
+	// DevicePenaltyEnabled 开启后，带可信 Claude Code 终端标识（device_id 且 billing 头指纹正确）的请求
+	// 积分按终端累计，达到 SuspendPoints 只暂停该终端，不暂停、不扣款、不邮件通知整个用户（下游中转）。
+	// 没有终端标识或冒充 Claude Code 的请求仍按用户处置。
+	DevicePenaltyEnabled bool `json:"device_penalty_enabled"`
+
 	ExemptAdmins  bool    `json:"exempt_admins"`
 	ExemptUserIDs []int64 `json:"exempt_user_ids"`
 }
@@ -164,6 +171,7 @@ func DefaultAntiDistillConfig() *AntiDistillConfig {
 		JevPenaltyReview:       true,
 		JevPenaltyMinProb:      50,
 		JevSamplePercent:       100,
+		DevicePenaltyEnabled:   true,
 		PointsParam:            1,
 		PointsPrompt:           2,
 		PointsFingerprint:      2,
@@ -404,6 +412,8 @@ type AntiDistillCheckInput struct {
 	Body       []byte
 	// DeviceID 是 Claude 客户端 metadata.user_id 中的终端标识（无则为空），Check 内部填充。
 	DeviceID string
+	// deviceTrusted 表示 DeviceID 来自 billing 头指纹正确的 Claude Code 请求，可按终端处置。
+	deviceTrusted bool
 
 	riskScore int // 风险打分记录专用：写入 highest_score
 }
@@ -623,6 +633,14 @@ func (s *AntiDistillService) Check(ctx context.Context, c *gin.Context, input An
 	}
 	cfg := rt.cfg
 	s.countChecked()
+	if input.DeviceID != "" {
+		input.deviceTrusted = !checkAntiDistillCCIdentity(input.Body, input.UserAgent).Forged
+	}
+
+	// ①a 暂停中的终端直接拒绝：只影响这一台终端，同一用户下的其他终端照常使用。
+	if decision := s.checkDeviceSuspension(ctx, cfg, input); decision != nil {
+		return decision
+	}
 
 	// ① 暂停中的用户直接拒绝（不计分、不落日志，避免刷屏）
 	if input.UserID > 0 && s.store != nil {
@@ -775,6 +793,10 @@ func (s *AntiDistillService) recordAsync(cfg *AntiDistillConfig, input AntiDisti
 func (s *AntiDistillService) record(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, action, rule string, points int, detail, excerpt string) {
 	total := 0
 	counted := points > 0 && input.UserID > 0 && s.store != nil && cfg.Mode == AntiDistillModeEnforce
+	if counted && s.devicePenaltyApplies(cfg, input) {
+		s.recordDevice(ctx, cfg, input, action, rule, points, detail, excerpt)
+		return
+	}
 	if counted {
 		member := input.RequestID
 		if member == "" {

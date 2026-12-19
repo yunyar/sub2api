@@ -119,6 +119,15 @@ describe('antiDistillLog', () => {
     expect(suspend.reason).toContain('"count":"2"')
     expect(suspend.reason).toContain('admin.antiDistill.reasons.stacked')
 
+    const device = describeAntiDistillLog(
+      row({ action: 'distill_penalty', matched_keyword: 'device_suspend', error: 'level=device_suspend device=abababababababab minutes=30 until=2026-12-13T12:30:00Z points=6' }),
+      t
+    )
+    expect(device.tone).toBe('suspend')
+    expect(device.label).toBe('admin.antiDistill.actions.penaltyDeviceSuspend')
+    expect(device.reason).toContain('"device":"abababababab"')
+    expect(device.reason).toContain('"points":"6"')
+
     const charge = describeAntiDistillLog(
       row({ action: 'distill_penalty', matched_keyword: 'charge', error: 'level=charge mode=ladder nth=2 amount=100.00 deducted=80.00 until=- points=15' }),
       t

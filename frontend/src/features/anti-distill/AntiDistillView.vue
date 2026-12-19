@@ -181,6 +181,13 @@
               <Toggle v-model="form.penalties_enabled" />
             </label>
           </div>
+          <div class="rounded-lg border border-gray-100 p-4 dark:border-dark-700" :class="form.penalties_enabled ? '' : 'pointer-events-none opacity-50'" data-test="anti-distill-device-penalty">
+            <label class="flex items-center justify-between gap-4 text-sm text-gray-700 dark:text-gray-300">
+              <span>{{ t('admin.antiDistill.fields.devicePenalty') }}</span>
+              <Toggle v-model="form.device_penalty_enabled" />
+            </label>
+            <p class="input-hint">{{ t('admin.antiDistill.fields.devicePenaltyHint') }}</p>
+          </div>
           <div class="grid grid-cols-1 gap-5 lg:grid-cols-3" :class="form.penalties_enabled ? '' : 'pointer-events-none opacity-50'">
             <div v-for="group in penaltyGroups" :key="group.title" class="space-y-3 rounded-lg border border-gray-100 p-4 dark:border-dark-700">
               <div class="flex items-center justify-between gap-3">
@@ -397,6 +404,7 @@ const toggleLabels: Record<BoolKey, string> = {
   prompt_rules_enabled: 'admin.antiDistill.fields.promptRules',
   fingerprint_enabled: 'admin.antiDistill.fields.fingerprint',
   penalties_enabled: 'admin.antiDistill.fields.penaltiesEnabled',
+  device_penalty_enabled: 'admin.antiDistill.fields.devicePenalty',
   email_enabled: 'admin.antiDistill.fields.emailEnabled',
   email_on_suspend: 'admin.antiDistill.fields.emailOnSuspend',
   email_on_charge: 'admin.antiDistill.fields.emailOnCharge',
@@ -431,7 +439,7 @@ const jevFields: FieldDef[] = [
   { key: 'jev_daily_limit', label: 'admin.antiDistill.fields.jevDailyLimit', min: 1 },
   { key: 'jev_per_template_limit', label: 'admin.antiDistill.fields.jevPerTemplateLimit', min: 1, max: 1000 },
 ]
-const riskWeightKeys = ['template_reuse', 'duplicate', 'single_turn', 'no_tools', 'exam_style', 'long_output', 'cache_control', 'multi_turn', 'agent_client'] as const
+const riskWeightKeys = ['template_reuse', 'duplicate', 'single_turn', 'no_tools', 'exam_style', 'long_output', 'cache_control', 'multi_turn', 'agent_client', 'forged_identity', 'version_mismatch'] as const
 
 const pointFields: FieldDef[] = [
   { key: 'points_prompt', label: 'admin.antiDistill.fields.pointsPrompt', min: 0, max: 100 },

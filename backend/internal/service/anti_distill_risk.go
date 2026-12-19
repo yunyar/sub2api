@@ -44,17 +44,22 @@ type AntiDistillRiskWeights struct {
 	CacheControl  int `json:"cache_control"`
 	MultiTurn     int `json:"multi_turn"`
 	AgentClient   int `json:"agent_client"`
+	// ForgedIdentity：Claude Code billing 头指纹与首条消息对不上（复制静态 billing 头冒充 CC）。
+	ForgedIdentity int `json:"forged_identity"`
+	// VersionMismatch：UA 中的 claude-cli 版本与 billing 头版本不一致。
+	VersionMismatch int `json:"version_mismatch"`
 }
 
 func DefaultAntiDistillRiskWeights() AntiDistillRiskWeights {
 	return AntiDistillRiskWeights{
 		TemplateReuse: 35, Duplicate: 25, SingleTurn: 15, NoTools: 10, ExamStyle: 15, LongOutput: 10,
 		CacheControl: -15, MultiTurn: -20, AgentClient: -30,
+		ForgedIdentity: 25, VersionMismatch: 15,
 	}
 }
 
 func (w *AntiDistillRiskWeights) clamp() {
-	for _, v := range []*int{&w.TemplateReuse, &w.Duplicate, &w.SingleTurn, &w.NoTools, &w.ExamStyle, &w.LongOutput, &w.CacheControl, &w.MultiTurn, &w.AgentClient} {
+	for _, v := range []*int{&w.TemplateReuse, &w.Duplicate, &w.SingleTurn, &w.NoTools, &w.ExamStyle, &w.LongOutput, &w.CacheControl, &w.MultiTurn, &w.AgentClient, &w.ForgedIdentity, &w.VersionMismatch} {
 		clampAntiDistillInt(v, -100, 100)
 	}
 }
@@ -62,7 +67,10 @@ func (w *AntiDistillRiskWeights) clamp() {
 // antiDistillRiskFeatures 是从请求体解析出的静态特征。
 type antiDistillRiskFeatures struct {
 	SingleTurn, NoTools, ExamStyle, LongOutput, CacheControl, MultiTurn, AgentClient bool
-	TemplateHash, ContentHash                                                        string
+	ForgedIdentity, VersionMismatch                                                  bool
+	// Batch 由 finishRisk 填写：命中模板复用、重复提问或伪造身份时为 true，Jev 只能加分不能减分。
+	Batch                     bool
+	TemplateHash, ContentHash string
 }
 
 var (
@@ -103,6 +111,13 @@ func extractAntiDistillRiskFeatures(protocol string, body []byte, system, lastUs
 	meta := root.Get("metadata.user_id").String()
 	f.AgentClient = strings.Contains(ua, "claude-cli") || strings.Contains(ua, "claude-code") ||
 		strings.Contains(meta, "_session_") || strings.Contains(meta, `"session_id"`)
+	if id := checkAntiDistillCCIdentity(body, userAgent); id.Checked {
+		f.ForgedIdentity, f.VersionMismatch = id.Forged, id.VersionMismatch
+		if id.Forged {
+			// 冒充 Claude Code 的请求不享受客户端减分。
+			f.AgentClient = false
+		}
+	}
 	for _, re := range antiDistillExamPatterns {
 		if re.MatchString(lastUser) || re.MatchString(system) {
 			f.ExamStyle = true
@@ -143,6 +158,8 @@ func scoreAntiDistillRisk(f antiDistillRiskFeatures, templateReuse, duplicate bo
 	add(f.CacheControl, "cache_control", w.CacheControl)
 	add(f.MultiTurn, "multi_turn", w.MultiTurn)
 	add(f.AgentClient, "agent_client", w.AgentClient)
+	add(f.ForgedIdentity, "forged_identity", w.ForgedIdentity)
+	add(f.VersionMismatch, "version_mismatch", w.VersionMismatch)
 	if score < 0 {
 		score = 0
 	}
@@ -163,7 +180,7 @@ func (s *AntiDistillService) assessRisk(ctx context.Context, cfg *AntiDistillCon
 func (s *AntiDistillService) finishRisk(ctx context.Context, cfg *AntiDistillConfig, input AntiDistillCheckInput, f antiDistillRiskFeatures, system, lastUser string, async bool) *AntiDistillDecision {
 	var distinct, dup int64
 	if s.store != nil && (f.TemplateHash != "" || f.ContentHash != "") {
-		scope := strconv.FormatInt(input.APIKeyID, 10)
+		scope := antiDistillRiskScope(input, f)
 		var err error
 		distinct, dup, err = s.store.RiskCounters(ctx, scope, f.TemplateHash, f.ContentHash, cfg.riskWindow())
 		if err != nil {
@@ -173,6 +190,7 @@ func (s *AntiDistillService) finishRisk(ctx context.Context, cfg *AntiDistillCon
 	templateReuse := f.TemplateHash != "" && distinct >= int64(cfg.RiskTemplateMin)
 	duplicate := f.ContentHash != "" && dup >= int64(cfg.RiskDuplicateMin)
 	score, hits := scoreAntiDistillRisk(f, templateReuse, duplicate, cfg.RiskWeights)
+	f.Batch = templateReuse || duplicate || f.ForgedIdentity
 	jevNote := ""
 	if async {
 		score, jevNote = s.jevReview(ctx, cfg, input, f, system, lastUser, score)
@@ -224,6 +242,17 @@ func (s *AntiDistillService) jevFollowUp(ctx context.Context, cfg *AntiDistillCo
 		return
 	}
 	s.record(ctx, cfg, input, AntiDistillActionRiskObserve, AntiDistillRuleRequestRisk, 0, detail, excerpt)
+}
+
+// antiDistillRiskScope 决定模板复用 / 重复提问的计数范围。
+// 下游中转一个 API Key 背后是许多终端用户：真实 Claude Code 终端（带 device_id 且 billing 头可信）按终端单独计数，
+// 互不牵连；没有终端标识或冒充 Claude Code 的请求仍按 API Key 计数，避免靠轮换 device_id 绕过。
+func antiDistillRiskScope(input AntiDistillCheckInput, f antiDistillRiskFeatures) string {
+	scope := strconv.FormatInt(input.APIKeyID, 10)
+	if input.DeviceID != "" && !f.ForgedIdentity {
+		scope += ":d:" + input.DeviceID
+	}
+	return scope
 }
 
 func antiDistillRiskDetail(score int, hits []string, distinct, dup int64) string {

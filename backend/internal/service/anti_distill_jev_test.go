@@ -62,12 +62,16 @@ func TestAntiDistillJevRaisesGrayZoneScore(t *testing.T) {
 	require.Contains(t, logs[0].Error, "jev=1.00 jev_adj=+20")
 }
 
-func TestAntiDistillJevLowersScoreBelowThreshold(t *testing.T) {
+func TestAntiDistillJevCannotLowerTemplateBatch(t *testing.T) {
 	f, _ := jevTestFixture(t, 0.0, nil)
 	for i := 0; i < 25; i++ {
 		f.svc.Check(context.Background(), newAntiDistillGin(), antiDistillTestInput(batchDistillBody(i), fmt.Sprintf("l-%d", i)))
 	}
-	require.Empty(t, riskLogs(f), "Jev 判定正常时 60-20=40，不记录")
+	// 命中模板复用属于批量特征，Jev 只看单条无法判断批量，只能加分不能减分：仍按 60 分记观察。
+	logs := riskLogs(f)
+	require.Len(t, logs, 6)
+	require.Contains(t, logs[0].Error, "score=60")
+	require.Contains(t, logs[0].Error, "jev_batch_floor")
 }
 
 func TestAntiDistillJevFailureKeepsLocalScore(t *testing.T) {

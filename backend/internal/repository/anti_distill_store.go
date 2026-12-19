@@ -356,3 +356,65 @@ func (s *antiDistillStore) GetDailyStats(ctx context.Context, days []string) (ma
 	}
 	return out, nil
 }
+
+const (
+	antiDistillDevicePointsPrefix  = "anti_distill:dev_pts:"  // ZSET <user_id>:<device_id>，同用户积分格式
+	antiDistillDeviceSuspendPrefix = "anti_distill:dev_susp:" // STRING <user_id>:<device_id> = until(unix 秒)，TTL = 剩余时长
+)
+
+func antiDistillDeviceKey(userID int64, deviceID string) string {
+	return strconv.FormatInt(userID, 10) + ":" + deviceID
+}
+
+// AddDevicePoints 写入一次终端积分并返回窗口内总分；points=0 时只读取总分。
+func (s *antiDistillStore) AddDevicePoints(ctx context.Context, userID int64, deviceID, member string, points int, at time.Time, window time.Duration) (int, error) {
+	if err := s.ready(); err != nil {
+		return 0, err
+	}
+	key := antiDistillDevicePointsPrefix + antiDistillDeviceKey(userID, deviceID)
+	pipe := s.rdb.TxPipeline()
+	pipe.ZRemRangeByScore(ctx, key, "-inf", strconv.FormatInt(at.Add(-window).Unix(), 10))
+	if points > 0 {
+		pipe.ZAdd(ctx, key, redis.Z{Score: float64(at.Unix()), Member: fmt.Sprintf("%s|%d", member, points)})
+		pipe.Expire(ctx, key, window+time.Hour)
+	}
+	all := pipe.ZRange(ctx, key, 0, -1)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return 0, err
+	}
+	total := 0
+	for _, m := range all.Val() {
+		total += antiDistillMemberPoints(m)
+	}
+	return total, nil
+}
+
+// SuspendDevice 暂停单个终端到 until。
+func (s *antiDistillStore) SuspendDevice(ctx context.Context, userID int64, deviceID string, until time.Time) error {
+	if err := s.ready(); err != nil {
+		return err
+	}
+	ttl := time.Until(until)
+	if ttl <= 0 {
+		return nil
+	}
+	return s.rdb.Set(ctx, antiDistillDeviceSuspendPrefix+antiDistillDeviceKey(userID, deviceID), strconv.FormatInt(until.Unix(), 10), ttl).Err()
+}
+
+func (s *antiDistillStore) GetDeviceSuspension(ctx context.Context, userID int64, deviceID string) (time.Time, bool, error) {
+	if err := s.ready(); err != nil {
+		return time.Time{}, false, err
+	}
+	val, err := s.rdb.Get(ctx, antiDistillDeviceSuspendPrefix+antiDistillDeviceKey(userID, deviceID)).Result()
+	if errors.Is(err, redis.Nil) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	unix, err := strconv.ParseInt(val, 10, 64)
+	if err != nil {
+		return time.Time{}, false, nil
+	}
+	return time.Unix(unix, 0), true, nil
+}
