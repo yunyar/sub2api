@@ -25,6 +25,7 @@ const ruleKeys: Record<string, string> = {
   prompt_custom: 'promptCustom',
   upstream_fingerprint: 'fingerprint',
   upstream_refusal: 'upstreamRefusal',
+  upstream_safeguard: 'upstreamSafeguard',
   request_risk: 'requestRisk',
   terminal_blocklist: 'terminal',
 }

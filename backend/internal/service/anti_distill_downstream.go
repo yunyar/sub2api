@@ -44,14 +44,15 @@ var (
 	antiDistillFeaturesRe = regexp.MustCompile(`features=([a-z_,]*)`)
 
 	antiDistillRuleReasons = map[string]string{
-		AntiDistillRuleThinkingDisplay: "thinking.display 参数索取完整推理",
-		AntiDistillRuleReasoningReplay: "回灌 reasoning_content 字段",
-		AntiDistillRulePromptCoT:       "提示词索取原始思维链",
-		AntiDistillRulePromptDistill:   "提示词含蒸馏/训练数据意图",
-		AntiDistillRulePromptCustom:    "命中自定义规则",
-		AntiDistillRuleFingerprint:     "重放上游已判定违规的提示词",
-		AntiDistillRuleUpstreamRefusal: "Anthropic 判定为逆向工程/复制模型输出",
-		AntiDistillRuleTerminal:        "终端已被列入黑名单",
+		AntiDistillRuleThinkingDisplay:   "thinking.display 参数索取完整推理",
+		AntiDistillRuleReasoningReplay:   "回灌 reasoning_content 字段",
+		AntiDistillRulePromptCoT:         "提示词索取原始思维链",
+		AntiDistillRulePromptDistill:     "提示词含蒸馏/训练数据意图",
+		AntiDistillRulePromptCustom:      "命中自定义规则",
+		AntiDistillRuleFingerprint:       "重放上游已判定违规的提示词",
+		AntiDistillRuleUpstreamRefusal:   "Anthropic 判定为逆向工程/复制模型输出",
+		AntiDistillRuleUpstreamSafeguard: "上游 Safeguard（cyber/bio 等）拦截",
+		AntiDistillRuleTerminal:          "终端已被列入黑名单",
 	}
 	antiDistillFeatureReasons = map[string]string{
 		"template_reuse": "同一模板批量提问",

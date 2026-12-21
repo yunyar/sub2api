@@ -100,7 +100,11 @@ type AntiDistillConfig struct {
 	PointsPrompt          int `json:"points_prompt"`
 	PointsFingerprint     int `json:"points_fingerprint"`
 	PointsUpstreamRefusal int `json:"points_upstream_refusal"`
-	PointsWindowHours     int `json:"points_window_hours"`
+	// SafeguardLearningEnabled 开启后，上游 Safeguard（cyber/bio 等）拦截的提问也学习指纹与近似签名、计积分并冷却终端。
+	SafeguardLearningEnabled bool `json:"safeguard_learning_enabled"`
+	// PointsSafeguard 上游 Safeguard 拦截一次计的积分。
+	PointsSafeguard   int `json:"points_safeguard"`
+	PointsWindowHours int `json:"points_window_hours"`
 
 	PenaltiesEnabled bool `json:"penalties_enabled"`
 
@@ -195,6 +199,8 @@ func DefaultAntiDistillConfig() *AntiDistillConfig {
 		PointsPrompt:                2,
 		PointsFingerprint:           2,
 		PointsUpstreamRefusal:       3,
+		SafeguardLearningEnabled:    true,
+		PointsSafeguard:             2,
 		PointsWindowHours:           24,
 		PenaltiesEnabled:            true,
 		EmailEnabled:                true,
@@ -276,6 +282,7 @@ func (cfg *AntiDistillConfig) normalize() {
 	clampAntiDistillInt(&cfg.PointsPrompt, 0, 100)
 	clampAntiDistillInt(&cfg.PointsFingerprint, 0, 100)
 	clampAntiDistillInt(&cfg.PointsUpstreamRefusal, 0, 100)
+	clampAntiDistillInt(&cfg.PointsSafeguard, 0, 100)
 	if cfg.PointsWindowHours <= 0 {
 		cfg.PointsWindowHours = def.PointsWindowHours
 	}
@@ -804,10 +811,51 @@ func NotifyAntiDistillUpstreamRefusal(c *gin.Context, statusCode int, upstreamMe
 	state.svc.RecordUpstreamRefusal(state, statusCode, upstreamMessage)
 }
 
+// NotifyAntiDistillUpstreamSafeguard 在上游 Safeguard（cyber/bio/内容过滤）拦截时调用：
+// 与逆向拒答一样学习该提问的指纹与近似签名、计积分并冷却终端，避免同一提问反复打到上游。
+func NotifyAntiDistillUpstreamSafeguard(c *gin.Context, statusCode int, category, upstreamMessage string) {
+	if c == nil {
+		return
+	}
+	raw, ok := c.Get(antiDistillRequestStateCtxKey)
+	if !ok {
+		return
+	}
+	state, ok := raw.(*antiDistillRequestState)
+	if !ok || state == nil || state.svc == nil {
+		return
+	}
+	if _, dup := c.Get(antiDistillRequestStateCtxKey + ".refusal_recorded"); dup {
+		return
+	}
+	rt := state.svc.runtime.Load()
+	if rt == nil || !rt.cfg.SafeguardLearningEnabled {
+		return
+	}
+	c.Set(antiDistillRequestStateCtxKey+".refusal_recorded", true)
+	if statusCode <= 0 {
+		statusCode = http.StatusBadRequest
+	}
+	msg := strings.TrimSpace(upstreamMessage)
+	if category = strings.TrimSpace(category); category != "" {
+		msg = "[" + category + "] " + msg
+	}
+	state.svc.recordRefusal(state, AntiDistillRuleUpstreamSafeguard, rt.cfg.PointsSafeguard, statusCode, msg)
+}
+
 func (s *AntiDistillService) RecordUpstreamRefusal(state *antiDistillRequestState, statusCode int, upstreamMessage string) {
 	if s == nil || state == nil {
 		return
 	}
+	rt := s.runtime.Load()
+	if rt == nil {
+		return
+	}
+	s.recordRefusal(state, AntiDistillRuleUpstreamRefusal, rt.cfg.PointsUpstreamRefusal, statusCode, upstreamMessage)
+}
+
+// recordRefusal 学习上游已拒绝的提问（指纹 + 近似签名），并按 rule 记录与计分。
+func (s *AntiDistillService) recordRefusal(state *antiDistillRequestState, rule string, points, statusCode int, upstreamMessage string) {
 	rt := s.runtime.Load()
 	if rt == nil {
 		return
@@ -829,8 +877,8 @@ func (s *AntiDistillService) RecordUpstreamRefusal(state *antiDistillRequestStat
 				s.rememberRefusalSignature(ctx, fingerprint, state.excerptFull, ttl)
 			}
 		}
-		pts, note := s.jevPenaltyReview(ctx, cfg, input, cfg.PointsUpstreamRefusal, state.system, state.excerpt)
-		s.record(ctx, cfg, input, AntiDistillActionUpstreamRefusal, AntiDistillRuleUpstreamRefusal, pts, prependAntiDistillNote(note, detail), state.excerpt)
+		pts, note := s.jevPenaltyReview(ctx, cfg, input, points, state.system, state.excerpt)
+		s.record(ctx, cfg, input, AntiDistillActionUpstreamRefusal, rule, pts, prependAntiDistillNote(note, detail), state.excerpt)
 	})
 }
 

@@ -66,6 +66,9 @@ export interface AntiDistillConfig {
   points_prompt: number
   points_fingerprint: number
   points_upstream_refusal: number
+  /** 上游 Safeguard（cyber/bio 等）拦截的提问也学习指纹、计积分并冷却终端 */
+  safeguard_learning_enabled: boolean
+  points_safeguard: number
   points_window_hours: number
   penalties_enabled: boolean
   email_enabled: boolean

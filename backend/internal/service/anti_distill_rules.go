@@ -21,13 +21,15 @@ import (
 //  3. 上游 Anthropic 已判定为逆向/复制模型输出的同一提示词（指纹重放）。
 
 const (
-	AntiDistillRuleThinkingDisplay   = "thinking_display"
-	AntiDistillRuleReasoningReplay   = "reasoning_content_replay"
-	AntiDistillRulePromptCoT         = "prompt_cot_extraction"
-	AntiDistillRulePromptDistill     = "prompt_distillation"
-	AntiDistillRulePromptCustom      = "prompt_custom"
-	AntiDistillRuleFingerprint       = "upstream_fingerprint"
-	AntiDistillRuleUpstreamRefusal   = "upstream_refusal"
+	AntiDistillRuleThinkingDisplay = "thinking_display"
+	AntiDistillRuleReasoningReplay = "reasoning_content_replay"
+	AntiDistillRulePromptCoT       = "prompt_cot_extraction"
+	AntiDistillRulePromptDistill   = "prompt_distillation"
+	AntiDistillRulePromptCustom    = "prompt_custom"
+	AntiDistillRuleFingerprint     = "upstream_fingerprint"
+	AntiDistillRuleUpstreamRefusal = "upstream_refusal"
+	// AntiDistillRuleUpstreamSafeguard 上游 Safeguard（cyber/bio 等）拦截，同样学习指纹并计分。
+	AntiDistillRuleUpstreamSafeguard = "upstream_safeguard"
 	antiDistillMaxScanBytes          = 64 * 1024
 	antiDistillMinFingerprintRunes   = 24
 	antiDistillMaxExcerptRunes       = 2000

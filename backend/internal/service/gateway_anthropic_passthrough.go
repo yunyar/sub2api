@@ -274,6 +274,19 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 	if input.RequestStream {
 		streamResult, err := s.handleStreamingResponseAnthropicAPIKeyPassthrough(ctx, resp, c, account, input.StartTime, input.RequestModel)
 		if err != nil {
+			// 流内 Safeguard（cyber/bio 等）错误事件：标记治理并记录上游错误，供防蒸馏学习与运维排查。
+			var sseErr *sseStreamErrorEventError
+			if errors.As(err, &sseErr) && strings.TrimSpace(sseErr.RawData) != "" {
+				var partialUsage *ClaudeUsage
+				if streamResult != nil {
+					partialUsage = streamResult.usage
+				}
+				if MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, []byte(sseErr.RawData), partialUsage) {
+					if mark := GetOpsCyberPolicy(c); mark != nil {
+						setOpsUpstreamError(c, http.StatusBadRequest, mark.Message, truncateString(sseErr.RawData, 2048))
+					}
+				}
+			}
 			// 流中断时保留已观测到的 usage 与错误一起返回，避免上游已计量的请求
 			// 完全漏记漏计费（issue #5148）。
 			if partial := partialStreamUsageResult(c, resp, streamResult, input.OriginalModel, input.RequestModel, input.StartTime, err); partial != nil {

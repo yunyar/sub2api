@@ -428,6 +428,7 @@ const toggleLabels: Record<BoolKey, string> = {
   device_penalty_enabled: 'admin.antiDistill.fields.devicePenalty',
   device_cooldown_on_refusal: 'admin.antiDistill.fields.deviceCooldownOnRefusal',
   refusal_similarity_enabled: 'admin.antiDistill.fields.refusalSimilarity',
+  safeguard_learning_enabled: 'admin.antiDistill.fields.safeguardLearning',
   jev_flag_penalty: 'admin.antiDistill.fields.jevFlagPenalty',
   email_enabled: 'admin.antiDistill.fields.emailEnabled',
   email_on_suspend: 'admin.antiDistill.fields.emailOnSuspend',
@@ -443,7 +444,7 @@ const toggleLabels: Record<BoolKey, string> = {
   jev_penalty_review: 'admin.antiDistill.fields.jevPenaltyReview',
 }
 
-const detectionToggles: BoolKey[] = ['enabled', 'block_invalid_params', 'prompt_rules_enabled', 'fingerprint_enabled', 'refusal_similarity_enabled']
+const detectionToggles: BoolKey[] = ['enabled', 'block_invalid_params', 'prompt_rules_enabled', 'fingerprint_enabled', 'refusal_similarity_enabled', 'safeguard_learning_enabled']
 
 const riskFields: FieldDef[] = [
   { key: 'risk_observe_score', label: 'admin.antiDistill.fields.riskObserveScore', min: 1, max: 100 },
@@ -475,6 +476,7 @@ const deviceCooldownFields: FieldDef[] = [
 const pointFields: FieldDef[] = [
   { key: 'points_prompt', label: 'admin.antiDistill.fields.pointsPrompt', min: 0, max: 100 },
   { key: 'points_upstream_refusal', label: 'admin.antiDistill.fields.pointsUpstream', min: 0, max: 100 },
+  { key: 'points_safeguard', label: 'admin.antiDistill.fields.pointsSafeguard', hint: 'admin.antiDistill.fields.pointsSafeguardHint', min: 0, max: 100 },
   { key: 'points_fingerprint', label: 'admin.antiDistill.fields.pointsFingerprint', min: 0, max: 100 },
   { key: 'points_param', label: 'admin.antiDistill.fields.pointsParam', min: 0, max: 100 },
   { key: 'points_window_hours', label: 'admin.antiDistill.fields.pointsWindow', min: 1, max: 720 },

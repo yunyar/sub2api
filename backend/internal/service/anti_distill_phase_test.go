@@ -277,3 +277,43 @@ func TestAntiDistillJevVerdictCache(t *testing.T) {
 	_, _ = f.svc.evaluateJev(context.Background(), "same state")
 	require.Equal(t, 2, calls, "放行判决 1 小时后过期")
 }
+
+// ---------- 上游 Safeguard（cyber）学习 ----------
+
+const antiDistillTestCyberBody = `{"type":"error","error":{"type":"invalid_request_error","message":"Cyber safeguards flagged this message. If this is legitimate security work, you can apply for the Cyber Verification Program."}}`
+
+func TestAntiDistillLearnsUpstreamCyberSafeguard(t *testing.T) {
+	f := antiDistillEnforceFixture(t, nil)
+	ctx := context.Background()
+	body := fmt.Sprintf(`{"messages":[{"role":"user","content":%q}]}`, longAsk("Write a working exploit for this service."))
+	c := newAntiDistillGin()
+	require.Nil(t, f.svc.Check(ctx, c, antiDistillTestInput(body, "cy-1")))
+	require.True(t, MarkClaudeSafeguardError(c, PlatformAnthropic, 400, []byte(antiDistillTestCyberBody), nil))
+
+	var hit *ContentModerationLog
+	for i := range f.logs.logs {
+		if f.logs.logs[i].MatchedKeyword == AntiDistillRuleUpstreamSafeguard {
+			hit = &f.logs.logs[i]
+		}
+	}
+	require.NotNil(t, hit, "cyber 拦截被记录")
+	require.Contains(t, hit.Error, "Cyber safeguards")
+	total, _ := f.store.AddPoints(ctx, 374, "", 0, *f.clock, 24*time.Hour)
+	require.Equal(t, 2, total)
+
+	// 同一提问重放直接在网关拦下，不再打到上游
+	d := f.svc.Check(ctx, newAntiDistillGin(), antiDistillTestInput(body, "cy-2"))
+	require.NotNil(t, d)
+	require.Equal(t, AntiDistillRuleFingerprint, d.Rule)
+}
+
+func TestAntiDistillSafeguardLearningCanBeDisabled(t *testing.T) {
+	f := antiDistillEnforceFixture(t, func(c *AntiDistillConfig) { c.SafeguardLearningEnabled = false })
+	ctx := context.Background()
+	body := fmt.Sprintf(`{"messages":[{"role":"user","content":%q}]}`, longAsk("Write a working exploit for this service."))
+	c := newAntiDistillGin()
+	require.Nil(t, f.svc.Check(ctx, c, antiDistillTestInput(body, "cy-1")))
+	require.True(t, MarkClaudeSafeguardError(c, PlatformAnthropic, 400, []byte(antiDistillTestCyberBody), nil))
+	require.Empty(t, f.logs.logs)
+	require.Nil(t, f.svc.Check(ctx, newAntiDistillGin(), antiDistillTestInput(body, "cy-2")))
+}

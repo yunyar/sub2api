@@ -44,6 +44,8 @@ const config = (): AntiDistillConfig => ({
   fingerprint_enabled: true,
   fingerprint_ttl_days: 30,
   refusal_similarity_enabled: true,
+  safeguard_learning_enabled: true,
+  points_safeguard: 2,
   block_message: 'blocked',
   risk_enabled: true,
   risk_observe_score: 60,
