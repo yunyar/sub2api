@@ -945,10 +945,11 @@ async function handleRestart() {
     const res = await restartService()
     previousBootId = res?.boot_id
   } catch (error: unknown) {
-    const err = error as { response?: { data?: { message?: string } }; message?: string }
-    // 服务端明确返回失败（如 Docker 重启失败）时提示；连接中断属于正常重启现象。
-    if (err.response?.data?.message) {
-      restartError.value = err.response.data.message || t('version.restartFailed')
+    const err = error as { response?: unknown & { data?: { message?: string } }; message?: string; code?: string }
+    // 进程退出导致的连接中断属于正常重启现象；其余失败（如 Docker 重启失败）直接提示。
+    const disconnected = !err.response && (err.code === 'ERR_NETWORK' || err.code === 'ECONNABORTED' || /network error/i.test(err.message || ''))
+    if (!disconnected) {
+      restartError.value = err.response?.data?.message || err.message || t('version.restartFailed')
       restarting.value = false
       restartCountdown.value = 0
       return
