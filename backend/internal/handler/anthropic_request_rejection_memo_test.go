@@ -249,8 +249,11 @@ func TestAnthropicPrecheckThinkingSamplingAndTools(t *testing.T) {
 // resetAnthropicRejectionMemosForTest 为单个测试换上空的拒绝记忆，结束后恢复。
 func resetAnthropicRejectionMemosForTest(t *testing.T) {
 	t.Helper()
-	origReq, origSchema := anthropicRejections, anthropicSchemaRejections
+	origReq, origSchema, origLearned := anthropicRejections, anthropicSchemaRejections, anthropicLearned
 	anthropicRejections = newAnthropicRejectionMemo(anthropicRejectionMemoTTL)
 	anthropicSchemaRejections = newAnthropicRejectionMemo(anthropicSchemaRejectionTTL)
-	t.Cleanup(func() { anthropicRejections, anthropicSchemaRejections = origReq, origSchema })
+	anthropicLearned = newAnthropicLearnedStore()
+	t.Cleanup(func() {
+		anthropicRejections, anthropicSchemaRejections, anthropicLearned = origReq, origSchema, origLearned
+	})
 }

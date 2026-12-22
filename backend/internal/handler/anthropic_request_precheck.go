@@ -93,6 +93,20 @@ func anthropicRequestPrecheck(body []byte, anthropicBeta string) (string, bool) 
 		}
 	}
 
+	if topP := root.Get("top_p"); topP.Exists() && topP.Type == gjson.Number {
+		if v := topP.Float(); v < 0 || v > 1 {
+			return "top_p: range: 0..1", false
+		}
+	}
+
+	if stops := root.Get("stop_sequences"); stops.IsArray() {
+		for _, stop := range stops.Array() {
+			if stop.Type == gjson.String && stop.String() == "" {
+				return "stop_sequences: each stop sequence must be non-empty", false
+			}
+		}
+	}
+
 	if thinking := root.Get("thinking"); thinking.IsObject() {
 		if thinking.Get("type").String() == "disabled" && thinking.Get("display").Exists() {
 			return "thinking.disabled.display: Extra inputs are not permitted", false
@@ -146,7 +160,7 @@ func anthropicRequestPrecheck(body []byte, anthropicBeta string) (string, bool) 
 		return msg, false
 	}
 
-	if msg, ok := precheckAnthropicMessages(root); !ok {
+	if msg, ok := precheckAnthropicMessages(root, anthropicBeta); !ok {
 		return msg, false
 	}
 

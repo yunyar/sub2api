@@ -36,6 +36,14 @@ const anthropicPrecheckImageHeaderBytes = 256 << 10
 func precheckAnthropicTopLevelShape(root gjson.Result) (string, bool) {
 	if choice := root.Get("tool_choice"); choice.Exists() && !choice.IsObject() {
 		return "tool_choice: Input should be an object", false
+	} else if choice.IsObject() {
+		// 只有 type=tool 才带 name；auto / any / none 带 name 时上游按多余字段拒绝。
+		switch choiceType := choice.Get("type").String(); choiceType {
+		case "auto", "any", "none":
+			if choice.Get("name").Exists() {
+				return "tool_choice." + choiceType + ".name: Extra inputs are not permitted", false
+			}
+		}
 	}
 	if root.Get("stream").Type == gjson.True {
 		if maxTokens := root.Get("max_tokens"); maxTokens.Exists() && maxTokens.Type == gjson.Number && maxTokens.Int() == 0 {
@@ -46,7 +54,7 @@ func precheckAnthropicTopLevelShape(root gjson.Result) (string, bool) {
 }
 
 // precheckAnthropicMessages 检查 messages 数组中上游一定会拒绝的结构。
-func precheckAnthropicMessages(root gjson.Result) (string, bool) {
+func precheckAnthropicMessages(root gjson.Result, anthropicBeta string) (string, bool) {
 	messages := root.Get("messages")
 	if !messages.IsArray() {
 		return "", true
@@ -57,13 +65,35 @@ func precheckAnthropicMessages(root gjson.Result) (string, bool) {
 	if countAnthropicImages(list) > anthropicPrecheckManyImagesThreshold {
 		imageLimit = anthropicPrecheckManyImagesMaxPixels
 	}
-	pc := precheckContext{toolNames: toolNames, checkToolRefs: checkToolRefs, maxImagePixels: imageLimit}
+	pc := precheckContext{
+		toolNames:      toolNames,
+		checkToolRefs:  checkToolRefs,
+		maxImagePixels: imageLimit,
+		mcpBeta:        strings.Contains(strings.ToLower(anthropicBeta), "mcp-client-"),
+	}
 
 	for i, msg := range list {
 		if !msg.IsObject() {
 			continue
 		}
-		if msg.Get("role").String() == "system" {
+		role := msg.Get("role")
+		if !role.Exists() {
+			return fmt.Sprintf("messages.%d.role: Field required", i), false
+		}
+		switch role.String() {
+		case "user", "assistant", "system":
+		default:
+			if role.Type == gjson.String {
+				return fmt.Sprintf(`messages: Unexpected role "%s". Allowed roles are "user", "assistant" or "system"`, role.String()), false
+			}
+			return "", true
+		}
+		if role.String() == "user" && i > 0 {
+			if text, ok := precheckToolResultPairing(list[i-1], msg, i); !ok {
+				return text, false
+			}
+		}
+		if role.String() == "system" {
 			if text, ok := precheckSystemMessage(list, i); !ok {
 				return text, false
 			}
@@ -157,6 +187,43 @@ type precheckContext struct {
 	toolNames      map[string]struct{}
 	checkToolRefs  bool
 	maxImagePixels int
+	mcpBeta        bool
+}
+
+// precheckToolResultPairing 校验 user 消息中的 tool_result 都能在紧邻的上一条 assistant
+// 消息里找到同 id 的 tool_use。上一条不是 assistant 时（连续 user 会被上游合并）不检查。
+func precheckToolResultPairing(prev, msg gjson.Result, index int) (string, bool) {
+	if prev.Get("role").String() != "assistant" {
+		return "", true
+	}
+	content := msg.Get("content")
+	if !content.IsArray() {
+		return "", true
+	}
+	var toolUseIDs map[string]struct{}
+	for j, block := range content.Array() {
+		if block.Get("type").String() != "tool_result" {
+			continue
+		}
+		id := block.Get("tool_use_id")
+		if id.Type != gjson.String || id.String() == "" {
+			continue
+		}
+		if toolUseIDs == nil {
+			toolUseIDs = map[string]struct{}{}
+			if prevContent := prev.Get("content"); prevContent.IsArray() {
+				for _, prevBlock := range prevContent.Array() {
+					if prevBlock.Get("type").String() == "tool_use" {
+						toolUseIDs[prevBlock.Get("id").String()] = struct{}{}
+					}
+				}
+			}
+		}
+		if _, ok := toolUseIDs[id.String()]; !ok {
+			return fmt.Sprintf("messages.%d.content.%d: unexpected `tool_use_id` found in `tool_result` blocks: %s. Each `tool_result` block must have a corresponding `tool_use` block in the previous message.", index, j, id.String()), false
+		}
+	}
+	return "", true
 }
 
 // countAnthropicImages 统计 messages 中的图片块数量（含 tool_result 内嵌图片）。
@@ -218,6 +285,10 @@ func precheckContentBlock(block gjson.Result, path string, pc precheckContext, d
 	if _, foreign := anthropicPrecheckForeignContentTypes[blockType]; foreign {
 		return fmt.Sprintf("%s: Input tag '%s' found using 'type' does not match any of the expected tags: %s", path, blockType, anthropicPrecheckExpectedContentTags), false
 	}
+	// MCP 连接器的内容块只有带 mcp-client beta 时才被上游识别。
+	if (blockType == "mcp_tool_use" || blockType == "mcp_tool_result") && !pc.mcpBeta {
+		return fmt.Sprintf("%s: Input tag '%s' found using 'type' does not match any of the expected tags: %s", path, blockType, anthropicPrecheckExpectedContentTags), false
+	}
 	switch blockType {
 	case "text":
 		if text := block.Get("text"); text.Type == gjson.String && strings.TrimSpace(text.String()) == "" {
@@ -227,18 +298,33 @@ func precheckContentBlock(block gjson.Result, path string, pc precheckContext, d
 		if input := block.Get("input"); input.Exists() && !input.IsObject() {
 			return path + ".tool_use.input: Input should be an object", false
 		}
+		if name := block.Get("name"); blockType == "tool_use" && name.Type == gjson.String && name.String() == "" {
+			return path + ".tool_use.name: String should have at least 1 character", false
+		}
 	case "tool_reference":
-		if pc.checkToolRefs {
-			name := block.Get("tool_name").String()
-			if _, ok := pc.toolNames[name]; name != "" && !ok {
-				return fmt.Sprintf("Tool reference '%s' not found in available tools", name), false
+		if text, ok := precheckToolReference(block, pc); !ok {
+			return text, false
+		}
+	case "tool_search_tool_result":
+		// 工具搜索结果形如 content.tool_references[].tool_name，引用的工具同样必须已声明。
+		if refs := block.Get("content.tool_references"); refs.IsArray() {
+			for _, ref := range refs.Array() {
+				if text, ok := precheckToolReference(ref, pc); !ok {
+					return text, false
+				}
 			}
 		}
 	case "image":
+		if text, ok := precheckURLSource(block.Get("source")); !ok {
+			return text, false
+		}
 		if text, ok := precheckBase64Image(block.Get("source"), path, pc.maxImagePixels); !ok {
 			return text, false
 		}
 	case "document":
+		if text, ok := precheckURLSource(block.Get("source")); !ok {
+			return text, false
+		}
 		if text, ok := precheckBase64Document(block.Get("source"), path); !ok {
 			return text, false
 		}
@@ -252,6 +338,47 @@ func precheckContentBlock(block gjson.Result, path string, pc precheckContext, d
 		}
 	}
 	return "", true
+}
+
+func precheckToolReference(ref gjson.Result, pc precheckContext) (string, bool) {
+	if !pc.checkToolRefs || !ref.IsObject() {
+		return "", true
+	}
+	name := ref.Get("tool_name").String()
+	if _, ok := pc.toolNames[name]; name != "" && !ok {
+		return fmt.Sprintf("Tool reference '%s' not found in available tools", name), false
+	}
+	return "", true
+}
+
+// precheckURLSource 拒绝 http:// 等非 HTTPS 的 URL 图片/文档来源（上游只抓取 HTTPS）。
+func precheckURLSource(source gjson.Result) (string, bool) {
+	if !source.IsObject() || source.Get("type").String() != "url" {
+		return "", true
+	}
+	url := source.Get("url")
+	if url.Type != gjson.String {
+		return "", true
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(url.String())), "http://") {
+		return "Only HTTPS URLs are supported.", false
+	}
+	return "", true
+}
+
+// sniffAnthropicImageMediaType 按文件头识别图片真实类型，无法识别时返回空串。
+func sniffAnthropicImageMediaType(head []byte) string {
+	switch {
+	case bytes.HasPrefix(head, []byte("\x89PNG\r\n\x1a\n")):
+		return "image/png"
+	case bytes.HasPrefix(head, []byte{0xFF, 0xD8, 0xFF}):
+		return "image/jpeg"
+	case bytes.HasPrefix(head, []byte("GIF87a")), bytes.HasPrefix(head, []byte("GIF89a")):
+		return "image/gif"
+	case len(head) >= 12 && bytes.Equal(head[:4], []byte("RIFF")) && bytes.Equal(head[8:12], []byte("WEBP")):
+		return "image/webp"
+	}
+	return ""
 }
 
 // precheckBase64Image 校验 base64 图片：数据必须是合法 base64，解码后不超过 10 MB，
@@ -276,6 +403,11 @@ func precheckBase64Image(source gjson.Result, path string, maxPixels int) (strin
 	}
 	if header.total > anthropicPrecheckMaxImageBytes {
 		return fmt.Sprintf("%s.image.source.base64: image exceeds 10 MB maximum: %d bytes > %d bytes", path, header.total, anthropicPrecheckMaxImageBytes), false
+	}
+	if declared := source.Get("media_type").String(); declared != "" {
+		if actual := sniffAnthropicImageMediaType(header.buf.Bytes()); actual != "" && actual != declared {
+			return fmt.Sprintf("%s.image.source.base64: The image was specified using the %s media type, but the image appears to be a %s image", path, declared, actual), false
+		}
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(header.buf.Bytes()))
 	if err != nil {
