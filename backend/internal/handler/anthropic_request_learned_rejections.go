@@ -34,6 +34,7 @@ const (
 	anthropicLearnedTagTTL      = 6 * time.Hour
 	anthropicLearnedMaxEntries  = 50000
 	anthropicPromptEstimateSlop = 1.02
+	anthropicPromptKeySlop      = 1.15
 )
 
 type anthropicLearnedEntry struct {
@@ -97,24 +98,31 @@ type anthropicPromptLearning struct {
 
 var anthropicPromptTooLong = regexp.MustCompile(`(?i)prompt is too long: (\d+) tokens > (\d+) maximum`)
 
-var anthropicClaudeSessionID = regexp.MustCompile(`(?i)session[_"]*\s*[:_]\s*"?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})`)
+// 兼容 metadata.user_id 的两种格式：旧版 "user_x_account_y_session_<uuid>"，
+// 新版 JSON 字符串 {"device_id":..,"session_id":"<uuid>"}。
+var anthropicClaudeSessionID = regexp.MustCompile(`(?i)session(?:_id)?"?\s*[:_]\s*"?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})`)
 
-// anthropicConversationKey 识别同一对话：Claude Code 的会话 ID（请求头或 metadata.user_id），
-// 再加上 system 与首条消息的哈希（压缩或新对话后首条消息会变化）。
+// anthropicConversationKey 识别同一对话：优先用 Claude Code 的会话 ID（请求头或
+// metadata.user_id），没有时退回首条消息的哈希。不能计入 system：客户端每轮都可能改写
+// 其中的计费头、时间等动态内容，会让同一对话每次都被当成新对话。
 func anthropicConversationKey(c *gin.Context, apiKey *service.APIKey, body []byte) string {
-	session := strings.TrimSpace(c.GetHeader("X-Claude-Code-Session-Id"))
+	session := strings.ToLower(strings.TrimSpace(c.GetHeader("X-Claude-Code-Session-Id")))
 	if session == "" {
 		if m := anthropicClaudeSessionID.FindStringSubmatch(gjson.GetBytes(body, "metadata.user_id").String()); m != nil {
 			session = strings.ToLower(m[1])
 		}
 	}
-	hasher := sha256.New()
-	_, _ = hasher.Write([]byte(gjson.GetBytes(body, "system").Raw))
-	_, _ = hasher.Write([]byte{0})
-	_, _ = hasher.Write([]byte(gjson.GetBytes(body, "messages.0").Raw))
-	_, _ = hasher.Write([]byte{0})
-	_, _ = hasher.Write([]byte(c.GetHeader("anthropic-beta")))
-	return fmt.Sprintf("prompt|%d|%d|%s|%x", apiKey.UserID, apiKey.ID, session, hasher.Sum(nil))
+	if session != "" {
+		return fmt.Sprintf("prompt|%d|%d|s|%s", apiKey.UserID, apiKey.ID, session)
+	}
+	sum := sha256.Sum256([]byte(gjson.GetBytes(body, "messages.0").Raw))
+	return fmt.Sprintf("prompt|%d|%d|m|%x", apiKey.UserID, apiKey.ID, sum)
+}
+
+// anthropicKeyPromptKey 是按 API Key 学习的兜底比例：换会话或对话键变化时，
+// 估算值明显超过上限（anthropicPromptKeySlop）才拒绝。
+func anthropicKeyPromptKey(apiKey *service.APIKey) string {
+	return fmt.Sprintf("prompt-key|%d|%d", apiKey.UserID, apiKey.ID)
 }
 
 // anthropicTextBytes 返回请求体去掉 base64 图片/文档数据后的字节数，近似与文本 token 成正比。
@@ -232,6 +240,7 @@ func findLearnedContentTag(root gjson.Result, beta string) (string, bool) {
 // anthropicLearnedRequest 是一次请求参与学习/拦截所需的上下文。
 type anthropicLearnedRequest struct {
 	conversation string
+	keyPrompt    string
 	reqModel     string
 	mappedModel  string
 	beta         string
@@ -251,6 +260,7 @@ func (h *GatewayHandler) anthropicLearnedRequestFor(c *gin.Context, apiKey *serv
 	}
 	return &anthropicLearnedRequest{
 		conversation: anthropicConversationKey(c, apiKey, body),
+		keyPrompt:    anthropicKeyPromptKey(apiKey),
 		reqModel:     reqModel,
 		mappedModel:  mappedModel,
 		beta:         c.GetHeader("anthropic-beta"),
@@ -260,20 +270,8 @@ func (h *GatewayHandler) anthropicLearnedRequestFor(c *gin.Context, apiKey *serv
 
 // learnedRejection 返回按已学习规律本地拒绝的错误原文。
 func (r *anthropicLearnedRequest) learnedRejection() (string, bool) {
-	if v, ok := anthropicLearned.get(r.conversation); ok {
-		learned, _ := v.(anthropicPromptLearning)
-		size := anthropicTextBytes(r.body)
-		if learned.limit <= 0 {
-			return "", false
-		}
-		estimate := int(float64(size) * learned.tokensPerByte)
-		// 体积不小于上次超限的请求，或估算值明显超过上限时才拒绝；压缩后自然放行。
-		if size >= learned.bytes || float64(estimate) >= float64(learned.limit)*anthropicPromptEstimateSlop {
-			if estimate <= learned.limit {
-				estimate = learned.limit + 1
-			}
-			return fmt.Sprintf("prompt is too long: %d tokens > %d maximum", estimate, learned.limit), true
-		}
+	if msg, ok := r.promptTooLong(); ok {
+		return msg, true
 	}
 	root := gjson.ParseBytes(r.body)
 	for _, rule := range anthropicModelRules {
@@ -284,6 +282,37 @@ func (r *anthropicLearnedRequest) learnedRejection() (string, bool) {
 		}
 	}
 	return findLearnedContentTag(root, r.beta)
+}
+
+func (r *anthropicLearnedRequest) promptTooLong() (string, bool) {
+	size := 0
+	check := func(key string, slop float64, allowGrowth bool) (string, bool) {
+		v, ok := anthropicLearned.get(key)
+		if !ok {
+			return "", false
+		}
+		learned, _ := v.(anthropicPromptLearning)
+		if learned.limit <= 0 || learned.tokensPerByte <= 0 {
+			return "", false
+		}
+		if size == 0 {
+			size = anthropicTextBytes(r.body)
+		}
+		estimate := int(float64(size) * learned.tokensPerByte)
+		// 同一对话：体积不小于上次超限的请求即拒绝；否则估算值需超过上限一定余量。
+		// 压缩后体积变小自然放行。
+		if (allowGrowth && size >= learned.bytes) || float64(estimate) >= float64(learned.limit)*slop {
+			if estimate <= learned.limit {
+				estimate = learned.limit + 1
+			}
+			return fmt.Sprintf("prompt is too long: %d tokens > %d maximum", estimate, learned.limit), true
+		}
+		return "", false
+	}
+	if msg, ok := check(r.conversation, anthropicPromptEstimateSlop, true); ok {
+		return msg, true
+	}
+	return check(r.keyPrompt, anthropicPromptKeySlop, false)
 }
 
 // learn 在请求结束后调用，从上游最终返回的 400 原文中学习。
@@ -298,11 +327,13 @@ func (r *anthropicLearnedRequest) learn(c *gin.Context) {
 		// 上限小于 1M 时换到支持 1M 上下文的账号可能成功，不学习。
 		if err1 == nil && err2 == nil && tokens > limit && limit >= anthropicPromptTooLongMemoMinLimit {
 			size := anthropicTextBytes(r.body)
-			anthropicLearned.set(r.conversation, anthropicPromptLearning{
+			learned := anthropicPromptLearning{
 				tokensPerByte: float64(tokens) / float64(size),
 				limit:         limit,
 				bytes:         size,
-			}, anthropicLearnedPromptTTL)
+			}
+			anthropicLearned.set(r.conversation, learned, anthropicLearnedPromptTTL)
+			anthropicLearned.set(r.keyPrompt, learned, anthropicLearnedPromptTTL)
 		}
 		return
 	}

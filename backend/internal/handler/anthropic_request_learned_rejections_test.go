@@ -107,11 +107,36 @@ func TestAnthropicLearnedRejections(t *testing.T) {
 		_, hit = compacted.learnedRejection()
 		require.False(t, hit)
 
-		// 其他会话不受影响
+		// 其他会话：同一 Key 的兜底比例只在明显超限时拒绝
 		c, _ = newCtx("sess-2")
-		other, _ := h.anthropicLearnedRequestFor(c, apiKey, "claude-opus-5-5", "", conversation(4100))
+		other, _ := h.anthropicLearnedRequestFor(c, apiKey, "claude-opus-5-5", "", conversation(4050))
 		_, hit = other.learnedRejection()
 		require.False(t, hit)
+		c, _ = newCtx("sess-2")
+		huge, _ := h.anthropicLearnedRequestFor(c, apiKey, "claude-opus-5-5", "", conversation(6000))
+		_, hit = huge.learnedRejection()
+		require.True(t, hit)
+		// 其他 Key 不受影响
+		c, _ = newCtx("sess-2")
+		otherKey, _ := h.anthropicLearnedRequestFor(c, &service.APIKey{ID: 10, UserID: 374, Group: apiKey.Group}, "claude-opus-5-5", "", conversation(6000))
+		_, hit = otherKey.learnedRejection()
+		require.False(t, hit)
+	})
+
+	t.Run("conversation key ignores dynamic system and reads metadata session", func(t *testing.T) {
+		withSystem := func(system, userID string) []byte {
+			return []byte(`{"model":"claude-opus-5-5","system":[{"type":"text","text":"` + system + `"}],"metadata":{"user_id":` + userID + `},"messages":[{"role":"user","content":"first"}]}`)
+		}
+		c, _ := newCtx("")
+		jsonID := `"{\"device_id\":\"d\",\"account_uuid\":\"\",\"session_id\":\"0b9c1e5e-1f7a-4c3e-9d2b-6a7f8e9d0c1b\"}"`
+		k1 := anthropicConversationKey(c, apiKey, withSystem("cch=aaaa", jsonID))
+		k2 := anthropicConversationKey(c, apiKey, withSystem("cch=bbbb", jsonID))
+		require.Equal(t, k1, k2)
+		require.Contains(t, k1, "|s|0b9c1e5e-1f7a-4c3e-9d2b-6a7f8e9d0c1b")
+		legacy := `"user_abc_account__session_0b9c1e5e-1f7a-4c3e-9d2b-6a7f8e9d0c1b"`
+		require.Equal(t, k1, anthropicConversationKey(c, apiKey, withSystem("x", legacy)))
+		// 无会话 ID：按首条消息识别，system 变化不影响
+		require.Equal(t, anthropicConversationKey(c, apiKey, withSystem("a", `""`)), anthropicConversationKey(c, apiKey, withSystem("b", `""`)))
 	})
 
 	t.Run("small context limit is not learned", func(t *testing.T) {
