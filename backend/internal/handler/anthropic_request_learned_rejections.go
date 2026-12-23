@@ -34,7 +34,9 @@ const (
 	anthropicLearnedTagTTL      = 6 * time.Hour
 	anthropicLearnedMaxEntries  = 50000
 	anthropicPromptEstimateSlop = 1.02
-	anthropicPromptKeySlop      = 1.15
+	// 没有会话 ID、按首条消息识别的对话可能是同一应用下的不同终端用户，
+	// 要求请求体不小于已超限的那次，且估算超过上限 10% 才拒绝。
+	anthropicPromptFallbackSlop = 1.10
 )
 
 type anthropicLearnedEntry struct {
@@ -117,12 +119,6 @@ func anthropicConversationKey(c *gin.Context, apiKey *service.APIKey, body []byt
 	}
 	sum := sha256.Sum256([]byte(gjson.GetBytes(body, "messages.0").Raw))
 	return fmt.Sprintf("prompt|%d|%d|m|%x", apiKey.UserID, apiKey.ID, sum)
-}
-
-// anthropicKeyPromptKey 是按 API Key 学习的兜底比例：换会话或对话键变化时，
-// 估算值明显超过上限（anthropicPromptKeySlop）才拒绝。
-func anthropicKeyPromptKey(apiKey *service.APIKey) string {
-	return fmt.Sprintf("prompt-key|%d|%d", apiKey.UserID, apiKey.ID)
 }
 
 // anthropicTextBytes 返回请求体去掉 base64 图片/文档数据后的字节数，近似与文本 token 成正比。
@@ -240,7 +236,6 @@ func findLearnedContentTag(root gjson.Result, beta string) (string, bool) {
 // anthropicLearnedRequest 是一次请求参与学习/拦截所需的上下文。
 type anthropicLearnedRequest struct {
 	conversation string
-	keyPrompt    string
 	reqModel     string
 	mappedModel  string
 	beta         string
@@ -260,7 +255,6 @@ func (h *GatewayHandler) anthropicLearnedRequestFor(c *gin.Context, apiKey *serv
 	}
 	return &anthropicLearnedRequest{
 		conversation: anthropicConversationKey(c, apiKey, body),
-		keyPrompt:    anthropicKeyPromptKey(apiKey),
 		reqModel:     reqModel,
 		mappedModel:  mappedModel,
 		beta:         c.GetHeader("anthropic-beta"),
@@ -284,35 +278,34 @@ func (r *anthropicLearnedRequest) learnedRejection() (string, bool) {
 	return findLearnedContentTag(root, r.beta)
 }
 
+// promptTooLong 只按同一对话学到的比例估算。不能按 API Key 共用比例：中转下游一个 Key
+// 后面有大量不同终端与对话，token/字节比相差数倍，跨对话估算会把正常请求误判为超长。
 func (r *anthropicLearnedRequest) promptTooLong() (string, bool) {
-	size := 0
-	check := func(key string, slop float64, allowGrowth bool) (string, bool) {
-		v, ok := anthropicLearned.get(key)
-		if !ok {
-			return "", false
-		}
-		learned, _ := v.(anthropicPromptLearning)
-		if learned.limit <= 0 || learned.tokensPerByte <= 0 {
-			return "", false
-		}
-		if size == 0 {
-			size = anthropicTextBytes(r.body)
-		}
-		estimate := int(float64(size) * learned.tokensPerByte)
-		// 同一对话：体积不小于上次超限的请求即拒绝；否则估算值需超过上限一定余量。
-		// 压缩后体积变小自然放行。
-		if (allowGrowth && size >= learned.bytes) || float64(estimate) >= float64(learned.limit)*slop {
-			if estimate <= learned.limit {
-				estimate = learned.limit + 1
-			}
-			return fmt.Sprintf("prompt is too long: %d tokens > %d maximum", estimate, learned.limit), true
-		}
+	v, ok := anthropicLearned.get(r.conversation)
+	if !ok {
 		return "", false
 	}
-	if msg, ok := check(r.conversation, anthropicPromptEstimateSlop, true); ok {
-		return msg, true
+	learned, _ := v.(anthropicPromptLearning)
+	if learned.limit <= 0 || learned.tokensPerByte <= 0 {
+		return "", false
 	}
-	return check(r.keyPrompt, anthropicPromptKeySlop, false)
+	size := anthropicTextBytes(r.body)
+	estimate := int(float64(size) * learned.tokensPerByte)
+	limit := float64(learned.limit)
+	var reject bool
+	if strings.Contains(r.conversation, "|s|") {
+		// 同一会话：体积不小于上次超限的请求，或估算明显超过上限；压缩后体积变小自然放行。
+		reject = size >= learned.bytes || float64(estimate) >= limit*anthropicPromptEstimateSlop
+	} else {
+		reject = size >= learned.bytes && float64(estimate) >= limit*anthropicPromptFallbackSlop
+	}
+	if !reject {
+		return "", false
+	}
+	if estimate <= learned.limit {
+		estimate = learned.limit + 1
+	}
+	return fmt.Sprintf("prompt is too long: %d tokens > %d maximum", estimate, learned.limit), true
 }
 
 // learn 在请求结束后调用，从上游最终返回的 400 原文中学习。
@@ -333,7 +326,6 @@ func (r *anthropicLearnedRequest) learn(c *gin.Context) {
 				bytes:         size,
 			}
 			anthropicLearned.set(r.conversation, learned, anthropicLearnedPromptTTL)
-			anthropicLearned.set(r.keyPrompt, learned, anthropicLearnedPromptTTL)
 		}
 		return
 	}

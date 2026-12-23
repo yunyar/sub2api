@@ -107,20 +107,31 @@ func TestAnthropicLearnedRejections(t *testing.T) {
 		_, hit = compacted.learnedRejection()
 		require.False(t, hit)
 
-		// 其他会话：同一 Key 的兜底比例只在明显超限时拒绝
+		// 其他会话即使体积远大于上限估算，也不按别的对话的比例拦截（中转 Key 后面是不同终端）
 		c, _ = newCtx("sess-2")
-		other, _ := h.anthropicLearnedRequestFor(c, apiKey, "claude-opus-5-5", "", conversation(4050))
+		other, _ := h.anthropicLearnedRequestFor(c, apiKey, "claude-opus-5-5", "", conversation(60000))
 		_, hit = other.learnedRejection()
 		require.False(t, hit)
-		c, _ = newCtx("sess-2")
-		huge, _ := h.anthropicLearnedRequestFor(c, apiKey, "claude-opus-5-5", "", conversation(6000))
-		_, hit = huge.learnedRejection()
-		require.True(t, hit)
-		// 其他 Key 不受影响
-		c, _ = newCtx("sess-2")
-		otherKey, _ := h.anthropicLearnedRequestFor(c, &service.APIKey{ID: 10, UserID: 374, Group: apiKey.Group}, "claude-opus-5-5", "", conversation(6000))
-		_, hit = otherKey.learnedRejection()
+	})
+
+	t.Run("fallback without session id is stricter", func(t *testing.T) {
+		body := func(history int) []byte {
+			return []byte(`{"model":"claude-opus-5-5","messages":[{"role":"user","content":"same app template"},{"role":"assistant","content":"` +
+				strings.Repeat("y", history) + `"},{"role":"user","content":"next"}]}`)
+		}
+		c, _ := newCtx("")
+		r, _ := h.anthropicLearnedRequestFor(c, apiKey, "claude-opus-5-5", "", body(4000))
+		upstreamRejects(c, r, "prompt is too long: 1004000 tokens > 1000000 maximum")
+		// 略大但估算未超上限 10%：放行
+		c, _ = newCtx("")
+		r, _ = h.anthropicLearnedRequestFor(c, apiKey, "claude-opus-5-5", "", body(4100))
+		_, hit := r.learnedRejection()
 		require.False(t, hit)
+		// 明显更大：拒绝
+		c, _ = newCtx("")
+		r, _ = h.anthropicLearnedRequestFor(c, apiKey, "claude-opus-5-5", "", body(5000))
+		_, hit = r.learnedRejection()
+		require.True(t, hit)
 	})
 
 	t.Run("conversation key ignores dynamic system and reads metadata session", func(t *testing.T) {
