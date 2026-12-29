@@ -623,6 +623,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					firstTokenMs = &ms
 				}
 				parseSSEUsagePassthrough(data, usage)
+				NotifyAntiDistillClaudeRefusal(c, []byte(trimmed))
 				if anthropicSSEDataIsError(trimmed) {
 					upstreamErrorEvent = &sseStreamErrorEventError{RawData: trimmed}
 				}
@@ -958,6 +959,7 @@ func (s *GatewayService) handleNonStreamingResponseAnthropicAPIKeyPassthrough(
 	}
 
 	usage := parseClaudeUsageFromResponseBody(body)
+	NotifyAntiDistillClaudeRefusal(c, body)
 	if IsForceCacheBilling(ctx) && usage.InputTokens > 0 {
 		body, err = classifyAnthropicResponseInputAsCacheRead(body, usage)
 		if err != nil {

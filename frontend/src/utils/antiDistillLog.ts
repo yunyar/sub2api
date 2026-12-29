@@ -26,6 +26,7 @@ const ruleKeys: Record<string, string> = {
   upstream_fingerprint: 'fingerprint',
   upstream_refusal: 'upstreamRefusal',
   upstream_safeguard: 'upstreamSafeguard',
+  upstream_frontier: 'upstreamFrontier',
   request_risk: 'requestRisk',
   terminal_blocklist: 'terminal',
 }

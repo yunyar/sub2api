@@ -10,7 +10,7 @@ import (
 )
 
 // AccountExtraUpstreamRequestIDHeader 是账户 extra 中的键，值为直接上游声明请求标识的响应头名。
-// 未指定时不记录上游请求标识。
+// 未指定时按 defaultUpstreamRequestIDHeaders 依次识别。
 const AccountExtraUpstreamRequestIDHeader = "upstream_request_id_header"
 
 const (
@@ -18,6 +18,17 @@ const (
 	// maxUsageUpstreamRequestIDLen 与 usage_logs.upstream_request_id VARCHAR(128) 对齐。
 	maxUsageUpstreamRequestIDLen = 128
 )
+
+// defaultUpstreamRequestIDHeaders 是账户未指定头名时的识别顺序：
+// 先认中转自己的请求号（sub2api、new-api/one-api），再认通用头与各官方 API 的头。
+var defaultUpstreamRequestIDHeaders = []string{
+	"X-Client-Request-ID",
+	"X-Oneapi-Request-Id",
+	"X-Request-ID",
+	"Request-Id",
+	"X-Goog-Request-Id",
+	"Xai-Request-Id",
+}
 
 // UpstreamRequestIDHeaderName 返回账户指定的上游请求标识头名，未指定时为空串。
 func UpstreamRequestIDHeaderName(account *Account) string {
@@ -28,16 +39,21 @@ func UpstreamRequestIDHeaderName(account *Account) string {
 }
 
 // UpstreamRequestIDFromHeaders 从直接上游的响应头解析请求标识。
-// 只读账户指定的头；账户未指定头名时恒为空串。
+// 账户指定了头名时只读该头；未指定时按默认顺序取第一个非空值。
 func UpstreamRequestIDFromHeaders(account *Account, h http.Header) string {
 	if len(h) == 0 {
 		return ""
 	}
 	name := UpstreamRequestIDHeaderName(account)
-	if name == "" {
-		return ""
+	if name != "" {
+		return strings.TrimSpace(h.Get(name))
 	}
-	return strings.TrimSpace(h.Get(name))
+	for _, candidate := range defaultUpstreamRequestIDHeaders {
+		if id := strings.TrimSpace(h.Get(candidate)); id != "" {
+			return id
+		}
+	}
+	return ""
 }
 
 // usageUpstreamRequestIDPtr 生成落库到 usage_logs.upstream_request_id 的值。

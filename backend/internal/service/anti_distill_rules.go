@@ -30,6 +30,8 @@ const (
 	AntiDistillRuleUpstreamRefusal = "upstream_refusal"
 	// AntiDistillRuleUpstreamSafeguard 上游 Safeguard（cyber/bio 等）拦截，同样学习指纹并计分。
 	AntiDistillRuleUpstreamSafeguard = "upstream_safeguard"
+	// AntiDistillRuleUpstreamFrontier 官方以“可能加速前沿 AI 开发”（frontier_llm）拒答，开关与积分独立于 Safeguard。
+	AntiDistillRuleUpstreamFrontier  = "upstream_frontier"
 	antiDistillMaxScanBytes          = 64 * 1024
 	antiDistillMinFingerprintRunes   = 24
 	antiDistillMaxExcerptRunes       = 2000
@@ -276,6 +278,12 @@ func IsAnthropicDistillationRefusal(message string) bool {
 		return true
 	}
 	return strings.Contains(m, "reverse engineering") && strings.Contains(m, "terms of service")
+}
+
+// IsAnthropicFrontierRefusal 判断上游拒答是否属于“可能加速前沿 AI 开发”（stop_details.category=frontier_llm）。
+func IsAnthropicFrontierRefusal(category, message string) bool {
+	return strings.Contains(strings.ToLower(category), "frontier_llm") ||
+		strings.Contains(strings.ToLower(message), "speed up frontier ai development")
 }
 
 func truncateAntiDistillBytes(s string) string {

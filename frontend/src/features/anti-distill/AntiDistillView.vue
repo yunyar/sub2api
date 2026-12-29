@@ -94,6 +94,13 @@
             <h2 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.antiDistill.sections.points') }}</h2>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.sections.pointsHint') }}</p>
           </div>
+          <div data-test="anti-distill-frontier-penalty">
+            <label class="flex items-center justify-between gap-4 text-sm text-gray-700 dark:text-gray-300">
+              <span>{{ t(toggleLabels.frontier_penalty_enabled) }}</span>
+              <Toggle v-model="form.frontier_penalty_enabled" />
+            </label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.antiDistill.fields.frontierPenaltyHint') }}</p>
+          </div>
           <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div v-for="field in pointFields" :key="field.key">
               <label class="input-label">{{ t(field.label) }}</label>
@@ -429,6 +436,8 @@ const toggleLabels: Record<BoolKey, string> = {
   device_cooldown_on_refusal: 'admin.antiDistill.fields.deviceCooldownOnRefusal',
   refusal_similarity_enabled: 'admin.antiDistill.fields.refusalSimilarity',
   safeguard_learning_enabled: 'admin.antiDistill.fields.safeguardLearning',
+  frontier_learning_enabled: 'admin.antiDistill.fields.frontierLearning',
+  frontier_penalty_enabled: 'admin.antiDistill.fields.frontierPenalty',
   jev_flag_penalty: 'admin.antiDistill.fields.jevFlagPenalty',
   email_enabled: 'admin.antiDistill.fields.emailEnabled',
   email_on_suspend: 'admin.antiDistill.fields.emailOnSuspend',
@@ -444,7 +453,7 @@ const toggleLabels: Record<BoolKey, string> = {
   jev_penalty_review: 'admin.antiDistill.fields.jevPenaltyReview',
 }
 
-const detectionToggles: BoolKey[] = ['enabled', 'block_invalid_params', 'prompt_rules_enabled', 'fingerprint_enabled', 'refusal_similarity_enabled', 'safeguard_learning_enabled']
+const detectionToggles: BoolKey[] = ['enabled', 'block_invalid_params', 'prompt_rules_enabled', 'fingerprint_enabled', 'refusal_similarity_enabled', 'safeguard_learning_enabled', 'frontier_learning_enabled']
 
 const riskFields: FieldDef[] = [
   { key: 'risk_observe_score', label: 'admin.antiDistill.fields.riskObserveScore', min: 1, max: 100 },
@@ -477,6 +486,7 @@ const pointFields: FieldDef[] = [
   { key: 'points_prompt', label: 'admin.antiDistill.fields.pointsPrompt', min: 0, max: 100 },
   { key: 'points_upstream_refusal', label: 'admin.antiDistill.fields.pointsUpstream', min: 0, max: 100 },
   { key: 'points_safeguard', label: 'admin.antiDistill.fields.pointsSafeguard', hint: 'admin.antiDistill.fields.pointsSafeguardHint', min: 0, max: 100 },
+  { key: 'points_frontier', label: 'admin.antiDistill.fields.pointsFrontier', min: 0, max: 100 },
   { key: 'points_fingerprint', label: 'admin.antiDistill.fields.pointsFingerprint', min: 0, max: 100 },
   { key: 'points_param', label: 'admin.antiDistill.fields.pointsParam', min: 0, max: 100 },
   { key: 'points_window_hours', label: 'admin.antiDistill.fields.pointsWindow', min: 1, max: 720 },

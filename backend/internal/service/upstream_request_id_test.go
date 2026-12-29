@@ -8,21 +8,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestUpstreamRequestIDFromHeaders_UnconfiguredAccountRecordsNothing(t *testing.T) {
-	h := http.Header{}
-	h.Set("X-Client-Request-ID", "sub2api-client")
-	h.Set("X-Request-ID", "sub2api-local")
-	h.Set("X-Oneapi-Request-Id", "oneapi-1")
-	h.Set("Request-Id", "req_official")
-	h.Set("xai-request-id", "xai-1")
-	h.Set("x-goog-request-id", "goog-1")
-
-	require.Equal(t, "", UpstreamRequestIDFromHeaders(nil, h))
-	for _, platform := range []string{PlatformAnthropic, PlatformOpenAI, PlatformGemini, PlatformAntigravity, PlatformGrok} {
-		require.Equal(t, "", UpstreamRequestIDFromHeaders(&Account{Platform: platform}, h), platform)
-	}
+func TestUpstreamRequestIDFromHeaders_UnconfiguredAccountUsesDefaultOrder(t *testing.T) {
 	blank := &Account{Platform: PlatformOpenAI, Extra: map[string]any{AccountExtraUpstreamRequestIDHeader: "   "}}
+	h := http.Header{}
 	require.Equal(t, "", UpstreamRequestIDFromHeaders(blank, h))
+	// 由低到高逐个加入，后加入的优先级更高。
+	for _, step := range [][2]string{
+		{"xai-request-id", "xai-1"},
+		{"x-goog-request-id", "goog-1"},
+		{"request-id", "req_official"},
+		{"x-request-id", "generic-1"},
+		{"x-oneapi-request-id", "oneapi-1"},
+		{"x-client-request-id", " sub2api-client "},
+	} {
+		h.Set(step[0], step[1])
+		require.Equal(t, strings.TrimSpace(step[1]), UpstreamRequestIDFromHeaders(blank, h), step[0])
+		require.Equal(t, strings.TrimSpace(step[1]), UpstreamRequestIDFromHeaders(nil, h), step[0])
+	}
 }
 
 func TestUpstreamRequestIDFromHeaders_ReadsOnlyConfiguredHeader(t *testing.T) {
@@ -50,8 +52,7 @@ func TestUsageUpstreamRequestIDPtr(t *testing.T) {
 	h.Set("X-Request-ID", strings.Repeat("a", 200))
 	require.Nil(t, usageUpstreamRequestIDPtr(account, h, true))
 	require.Nil(t, usageUpstreamRequestIDPtr(account, http.Header{}, false))
-	require.Nil(t, usageUpstreamRequestIDPtr(nil, h, false))
-	require.Nil(t, usageUpstreamRequestIDPtr(&Account{}, h, false))
+	require.NotNil(t, usageUpstreamRequestIDPtr(&Account{}, h, false), "未指定头名也默认记录")
 
 	got := usageUpstreamRequestIDPtr(account, h, false)
 	require.NotNil(t, got)

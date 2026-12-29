@@ -69,6 +69,11 @@ export interface AntiDistillConfig {
   /** 上游 Safeguard（cyber/bio 等）拦截的提问也学习指纹、计积分并冷却终端 */
   safeguard_learning_enabled: boolean
   points_safeguard: number
+  /** 官方“可能加速前沿 AI 开发”（frontier_llm）拒答：学习指纹并拦截重发 */
+  frontier_learning_enabled: boolean
+  /** 前沿 AI 开发拒答及其重发是否计积分 */
+  frontier_penalty_enabled: boolean
+  points_frontier: number
   points_window_hours: number
   penalties_enabled: boolean
   email_enabled: boolean

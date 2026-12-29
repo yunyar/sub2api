@@ -76,6 +76,7 @@ export function fromAntiDistillForm(form: AntiDistillForm): AntiDistillConfig {
     points_fingerprint: num(form.points_fingerprint),
     points_upstream_refusal: num(form.points_upstream_refusal),
     points_safeguard: num(form.points_safeguard),
+    points_frontier: num(form.points_frontier),
     points_window_hours: num(form.points_window_hours),
     warn_points: num(form.warn_points),
     email_max_per_hour: num(form.email_max_per_hour),

@@ -103,7 +103,14 @@ type AntiDistillConfig struct {
 	// SafeguardLearningEnabled 开启后，上游 Safeguard（cyber/bio 等）拦截的提问也学习指纹与近似签名、计积分并冷却终端。
 	SafeguardLearningEnabled bool `json:"safeguard_learning_enabled"`
 	// PointsSafeguard 上游 Safeguard 拦截一次计的积分。
-	PointsSafeguard   int `json:"points_safeguard"`
+	PointsSafeguard int `json:"points_safeguard"`
+	// FrontierLearningEnabled 开启后，官方“可能加速前沿 AI 开发”拒答的提问学习指纹与近似签名，重发直接拦截。
+	FrontierLearningEnabled bool `json:"frontier_learning_enabled"`
+	// FrontierPenaltyEnabled 控制这类拒答（以及命中其指纹的重发）是否计积分；关闭时只拦截、只记录。
+	// 默认关闭：这类请求多数没有可信终端标识，积分会记到整个用户（中转下游）账号上，由管理员决定是否打开。
+	FrontierPenaltyEnabled bool `json:"frontier_penalty_enabled"`
+	// PointsFrontier 前沿 AI 开发拒答一次计的积分。
+	PointsFrontier    int `json:"points_frontier"`
 	PointsWindowHours int `json:"points_window_hours"`
 
 	PenaltiesEnabled bool `json:"penalties_enabled"`
@@ -201,6 +208,8 @@ func DefaultAntiDistillConfig() *AntiDistillConfig {
 		PointsUpstreamRefusal:       3,
 		SafeguardLearningEnabled:    true,
 		PointsSafeguard:             2,
+		FrontierLearningEnabled:     true,
+		PointsFrontier:              3,
 		PointsWindowHours:           24,
 		PenaltiesEnabled:            true,
 		EmailEnabled:                true,
@@ -283,6 +292,7 @@ func (cfg *AntiDistillConfig) normalize() {
 	clampAntiDistillInt(&cfg.PointsFingerprint, 0, 100)
 	clampAntiDistillInt(&cfg.PointsUpstreamRefusal, 0, 100)
 	clampAntiDistillInt(&cfg.PointsSafeguard, 0, 100)
+	clampAntiDistillInt(&cfg.PointsFrontier, 0, 100)
 	if cfg.PointsWindowHours <= 0 {
 		cfg.PointsWindowHours = def.PointsWindowHours
 	}
@@ -733,17 +743,17 @@ func (s *AntiDistillService) Check(ctx context.Context, c *gin.Context, input An
 	if cfg.FingerprintEnabled && fingerprint != "" && s.store != nil {
 		if hit, err := s.store.HasFingerprint(ctx, fingerprint); err == nil && hit {
 			if enforce {
-				s.recordPenaltyAsync(cfg, input, AntiDistillActionFingerprintBlock, AntiDistillRuleFingerprint, cfg.PointsFingerprint, "fingerprint="+fingerprint, trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes), system, lastUser)
+				s.recordPenaltyAsync(cfg, input, AntiDistillActionFingerprintBlock, AntiDistillRuleFingerprint, s.replayPoints(ctx, cfg, fingerprint), "fingerprint="+fingerprint, trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes), system, lastUser)
 				s.countBlocked()
 				return &AntiDistillDecision{Blocked: true, StatusCode: http.StatusForbidden, ErrorType: "permission_error", Message: cfg.BlockMessage, Rule: AntiDistillRuleFingerprint, Fingerprint: fingerprint}
 			}
 			s.recordAsync(cfg, input, AntiDistillActionPromptObserve, AntiDistillRuleFingerprint, 0, "fingerprint="+fingerprint, trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes))
 		} else if cfg.RefusalSimilarityEnabled {
 			// ③b 近似重发：上游拒答过的提示词改几个字再发，按 MinHash / 二元组相似度认出。
-			if score, ok := s.matchSimilarRefusal(ctx, lastUser); ok {
+			if score, source, ok := s.matchSimilarRefusal(ctx, lastUser); ok {
 				detail := fmt.Sprintf("fingerprint=%s similar=%.2f", fingerprint, score)
 				if enforce {
-					s.recordPenaltyAsync(cfg, input, AntiDistillActionFingerprintBlock, AntiDistillRuleFingerprint, cfg.PointsFingerprint, detail, trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes), system, lastUser)
+					s.recordPenaltyAsync(cfg, input, AntiDistillActionFingerprintBlock, AntiDistillRuleFingerprint, s.replayPoints(ctx, cfg, source), detail, trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes), system, lastUser)
 					s.countBlocked()
 					return &AntiDistillDecision{Blocked: true, StatusCode: http.StatusForbidden, ErrorType: "permission_error", Message: cfg.BlockMessage, Rule: AntiDistillRuleFingerprint, Fingerprint: fingerprint}
 				}
@@ -829,7 +839,17 @@ func NotifyAntiDistillUpstreamSafeguard(c *gin.Context, statusCode int, category
 		return
 	}
 	rt := state.svc.runtime.Load()
-	if rt == nil || !rt.cfg.SafeguardLearningEnabled {
+	if rt == nil {
+		return
+	}
+	rule, points, learn := AntiDistillRuleUpstreamSafeguard, rt.cfg.PointsSafeguard, true
+	if IsAnthropicFrontierRefusal(category, upstreamMessage) {
+		// 前沿 AI 开发拒答：拦截（学习指纹）与扣分各有独立开关，不受 Safeguard 开关影响。
+		rule, points, learn = AntiDistillRuleUpstreamFrontier, rt.cfg.frontierPoints(), rt.cfg.FrontierLearningEnabled
+		if !learn && points <= 0 {
+			return
+		}
+	} else if !rt.cfg.SafeguardLearningEnabled {
 		return
 	}
 	c.Set(antiDistillRequestStateCtxKey+".refusal_recorded", true)
@@ -840,7 +860,42 @@ func NotifyAntiDistillUpstreamSafeguard(c *gin.Context, statusCode int, category
 	if category = strings.TrimSpace(category); category != "" {
 		msg = "[" + category + "] " + msg
 	}
-	state.svc.recordRefusal(state, AntiDistillRuleUpstreamSafeguard, rt.cfg.PointsSafeguard, statusCode, msg)
+	state.svc.recordRefusal(state, rule, points, learn, statusCode, msg)
+}
+
+// NotifyAntiDistillClaudeRefusal 识别 HTTP 200 响应（JSON 或 SSE 帧）里的 stop_reason=refusal 并交给防蒸馏学习。
+// 透传通道使用：只影响防蒸馏的拦截与积分，不写 cyber 标记，避免触发内容审核的违规计数与封号。
+func NotifyAntiDistillClaudeRefusal(c *gin.Context, payload []byte) {
+	hit, category, message := DetectClaudeRefusalPayload(payload)
+	if !hit {
+		return
+	}
+	if detail := category + " " + message; IsAnthropicDistillationRefusal(detail) {
+		NotifyAntiDistillUpstreamRefusal(c, http.StatusOK, detail)
+		return
+	}
+	NotifyAntiDistillUpstreamSafeguard(c, http.StatusOK, category, message)
+}
+
+func (cfg *AntiDistillConfig) frontierPoints() int {
+	if !cfg.FrontierPenaltyEnabled {
+		return 0
+	}
+	return cfg.PointsFrontier
+}
+
+// antiDistillFrontierMark 是指纹库里标记“该指纹来自前沿 AI 开发拒答”的键前缀。
+const antiDistillFrontierMark = "frontier:"
+
+// replayPoints 返回命中已学习指纹时的积分：来自前沿 AI 开发拒答且该类扣分已关闭时不计分。
+func (s *AntiDistillService) replayPoints(ctx context.Context, cfg *AntiDistillConfig, fingerprint string) int {
+	if cfg.FrontierPenaltyEnabled || fingerprint == "" {
+		return cfg.PointsFingerprint
+	}
+	if frontier, err := s.store.HasFingerprint(ctx, antiDistillFrontierMark+fingerprint); err != nil || frontier {
+		return 0
+	}
+	return cfg.PointsFingerprint
 }
 
 func (s *AntiDistillService) RecordUpstreamRefusal(state *antiDistillRequestState, statusCode int, upstreamMessage string) {
@@ -851,11 +906,11 @@ func (s *AntiDistillService) RecordUpstreamRefusal(state *antiDistillRequestStat
 	if rt == nil {
 		return
 	}
-	s.recordRefusal(state, AntiDistillRuleUpstreamRefusal, rt.cfg.PointsUpstreamRefusal, statusCode, upstreamMessage)
+	s.recordRefusal(state, AntiDistillRuleUpstreamRefusal, rt.cfg.PointsUpstreamRefusal, true, statusCode, upstreamMessage)
 }
 
-// recordRefusal 学习上游已拒绝的提问（指纹 + 近似签名），并按 rule 记录与计分。
-func (s *AntiDistillService) recordRefusal(state *antiDistillRequestState, rule string, points, statusCode int, upstreamMessage string) {
+// recordRefusal 学习上游已拒绝的提问（指纹 + 近似签名，learn=false 时跳过），并按 rule 记录与计分。
+func (s *AntiDistillService) recordRefusal(state *antiDistillRequestState, rule string, points int, learn bool, statusCode int, upstreamMessage string) {
 	rt := s.runtime.Load()
 	if rt == nil {
 		return
@@ -869,7 +924,12 @@ func (s *AntiDistillService) recordRefusal(state *antiDistillRequestState, rule 
 	fingerprint := state.fingerprint
 	ttl := time.Duration(cfg.FingerprintTTLDays) * 24 * time.Hour
 	s.goAsync(func(ctx context.Context) {
-		if cfg.FingerprintEnabled && fingerprint != "" && s.store != nil {
+		if learn && cfg.FingerprintEnabled && fingerprint != "" && s.store != nil {
+			if rule == AntiDistillRuleUpstreamFrontier {
+				if err := s.store.AddFingerprint(ctx, antiDistillFrontierMark+fingerprint, ttl); err != nil {
+					slog.Warn("anti_distill.add_frontier_mark_failed", "error", err)
+				}
+			}
 			if err := s.store.AddFingerprint(ctx, fingerprint, ttl); err != nil {
 				slog.Warn("anti_distill.add_fingerprint_failed", "error", err)
 			}
@@ -1342,6 +1402,11 @@ func (s *AntiDistillService) DeleteFingerprint(ctx context.Context, fingerprint 
 	deleted, err := s.store.DeleteFingerprint(ctx, fingerprint)
 	if err != nil {
 		return deleted, err
+	}
+	if fingerprint != "" {
+		if _, err := s.store.DeleteFingerprint(ctx, antiDistillFrontierMark+fingerprint); err != nil {
+			return deleted, err
+		}
 	}
 	// 同时删除该提问的近似匹配签名，否则误判的提问仍会按相似度被拦截。
 	if rs := s.refusalStore(); rs != nil && fingerprint != "" {

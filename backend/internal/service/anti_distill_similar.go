@@ -39,6 +39,7 @@ type antiDistillSignature struct {
 	minhash []uint32 // 长提问
 	grams   []uint32 // 短提问：排序去重后的二元组哈希
 	runes   int
+	source  string // 学习到该签名的提问指纹
 }
 
 type antiDistillRefusalSigCache struct {
@@ -207,10 +208,12 @@ func (s *AntiDistillService) loadRefusalSignatures(ctx context.Context) []antiDi
 	}
 	sigs := make([]antiDistillSignature, 0, len(raw))
 	for _, r := range raw {
+		source := ""
 		if i := strings.IndexByte(r, '|'); i >= 0 {
-			r = r[i+1:]
+			source, r = r[:i], r[i+1:]
 		}
 		if sig, ok := decodeAntiDistillSignature(r); ok {
+			sig.source = source
 			sigs = append(sigs, sig)
 		}
 	}
@@ -218,23 +221,23 @@ func (s *AntiDistillService) loadRefusalSignatures(ctx context.Context) []antiDi
 	return sigs
 }
 
-// matchSimilarRefusal 判断提问是否是上游拒答过的提问的近似重发。没有已存签名时不计算签名。
-func (s *AntiDistillService) matchSimilarRefusal(ctx context.Context, text string) (float64, bool) {
+// matchSimilarRefusal 判断提问是否是上游拒答过的提问的近似重发，并返回最相似提问的指纹。没有已存签名时不计算签名。
+func (s *AntiDistillService) matchSimilarRefusal(ctx context.Context, text string) (float64, string, bool) {
 	sigs := s.loadRefusalSignatures(ctx)
 	if len(sigs) == 0 {
-		return 0, false
+		return 0, "", false
 	}
 	own, ok := computeAntiDistillSignature(text)
 	if !ok {
-		return 0, false
+		return 0, "", false
 	}
-	best := 0.0
+	best, source := 0.0, ""
 	for _, sig := range sigs {
 		if score, line := antiDistillSignatureSimilarity(own, sig); score >= line && score > best {
-			best = score
+			best, source = score, sig.source
 		}
 	}
-	return best, best > 0
+	return best, source, best > 0
 }
 
 // rememberRefusalSignature 记录上游拒答提问的签名，供之后近似匹配。

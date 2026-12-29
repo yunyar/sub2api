@@ -46,6 +46,9 @@ const config = (): AntiDistillConfig => ({
   refusal_similarity_enabled: true,
   safeguard_learning_enabled: true,
   points_safeguard: 2,
+  frontier_learning_enabled: true,
+  frontier_penalty_enabled: true,
+  points_frontier: 3,
   block_message: 'blocked',
   risk_enabled: true,
   risk_observe_score: 60,
@@ -210,6 +213,17 @@ describe('AntiDistillView', () => {
     await wrapper.get('[data-test="record-filter-apply"]').trigger('click')
     await flushPromises()
     expect(listLogs).toHaveBeenLastCalledWith(expect.objectContaining({ user_email: 'downstream@' }))
+  })
+
+  it('toggles frontier refusal scoring from the points section and saves it', async () => {
+    const wrapper = mount(AntiDistillView, {
+      global: { stubs: { ...stubs, Toggle: { props: ['modelValue'], emits: ['update:modelValue'], template: '<button @click="$emit(\'update:modelValue\', !modelValue)" />' } } },
+    })
+    await flushPromises()
+    await wrapper.get('[data-test="anti-distill-frontier-penalty"] button').trigger('click')
+    await wrapper.get('[data-test="anti-distill-save"]').trigger('click')
+    await flushPromises()
+    expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({ frontier_penalty_enabled: false, frontier_learning_enabled: true, points_frontier: 3 }))
   })
 
   it('shows the penalty plan and saves edited penalty settings', async () => {
