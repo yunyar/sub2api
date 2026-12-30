@@ -53,6 +53,7 @@ var (
 		AntiDistillRuleUpstreamRefusal:   "Anthropic 判定为逆向工程/复制模型输出",
 		AntiDistillRuleUpstreamSafeguard: "上游 Safeguard（cyber/bio 等）拦截",
 		AntiDistillRuleUpstreamFrontier:  "官方判定可能加速前沿 AI 开发",
+		AntiDistillRuleTemplateBreaker:   "同一模板多次被判定违规，已整体停用",
 		AntiDistillRuleTerminal:          "终端已被列入黑名单",
 	}
 	antiDistillFeatureReasons = map[string]string{

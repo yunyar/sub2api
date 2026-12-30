@@ -280,8 +280,10 @@ func captureRequestContent(c *gin.Context, legacy *service.ContentModerationServ
 	}
 	c.Set(requestContentCapturedContextKey, true)
 	in := buildContentModerationInput(c, apiKey, subject, protocol, model, nil)
-	svc.Capture(c.Request.Context(), service.RequestContentRecord{
+	rec := service.RequestContentRecord{
 		RequestID: in.RequestID, UserID: in.UserID, UserEmail: in.UserEmail, APIKeyID: in.APIKeyID, APIKeyName: in.APIKeyName,
 		GroupID: in.GroupID, GroupName: in.GroupName, Platform: in.Provider, Endpoint: in.Endpoint, Model: in.Model, Protocol: in.Protocol,
-	}, body)
+	}
+	svc.Capture(c.Request.Context(), rec, body)
+	svc.Track(c, rec, body)
 }

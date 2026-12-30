@@ -30,7 +30,7 @@ describe('RequestContentView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     getStatus.mockResolvedValue({
-      config: { enabled: true, quota_gb: 10 },
+      config: { enabled: true, quota_gb: 10, refused_enabled: true, refused_quota_gb: 5, refused_days: 365 },
       dir: '/app/data/request_content',
       used_bytes: 1 << 30,
       quota_bytes: 10 << 30,
@@ -38,6 +38,10 @@ describe('RequestContentView', () => {
       written: 5,
       dropped: 0,
       queued: 0,
+      refused_used_bytes: 2048,
+      refused_quota_bytes: 5 << 30,
+      refused_days: [],
+      refused_dropped: 0,
     })
   })
 
@@ -47,9 +51,11 @@ describe('RequestContentView', () => {
     await flushPromises()
     expect(wrapper.get('[data-test="usage-text"]').text()).toContain('/')
     await wrapper.get('[data-test="quota-input"]').setValue('20')
+    expect(wrapper.get('[data-test="refused-usage"]').text()).toContain('admin.requestContent.refusedUsed')
+    await wrapper.get('[data-test="refused-days"]').setValue('180')
     await wrapper.get('[data-test="save"]').trigger('click')
     await flushPromises()
-    expect(updateConfig).toHaveBeenCalledWith({ enabled: true, quota_gb: 20 })
+    expect(updateConfig).toHaveBeenCalledWith({ enabled: true, quota_gb: 20, refused_enabled: true, refused_quota_gb: 5, refused_days: 180 })
     expect(showSuccess).toHaveBeenCalled()
   })
 
@@ -66,5 +72,21 @@ describe('RequestContentView', () => {
     await flushPromises()
     expect(detail).toHaveBeenCalledWith(expect.objectContaining({ request_id: 'req-1' }))
     expect(wrapper.get('[data-test="detail-body"]').text()).toContain('"a": 1')
+  })
+
+  it('searches provider refusals and shows the reason', async () => {
+    const row = { t: '2026-12-14T13:05:00+08:00', request_id: 'rf-1', user_id: 7, body_bytes: 20, refusal_status: 400, refusal_category: 'upstream_refusal', refusal_message: 'distillation' }
+    search.mockResolvedValue([row])
+    detail.mockResolvedValue({ ...row, body: '{}' })
+    const wrapper = mount(RequestContentView, { global: { stubs } })
+    await flushPromises()
+    await wrapper.get('[data-test="refused-only"]').setValue(true)
+    await wrapper.get('[data-test="search"]').trigger('click')
+    await flushPromises()
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ refused: true, hour: '' }))
+    await wrapper.get('[data-test="result-row"]').trigger('click')
+    await flushPromises()
+    expect(detail).toHaveBeenCalledWith(expect.objectContaining({ request_id: 'rf-1', refused: true }))
+    expect(wrapper.get('[data-test="refusal-reason"]').text()).toContain('distillation')
   })
 })

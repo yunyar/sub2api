@@ -3,6 +3,10 @@ import { apiClient } from '../client'
 export interface RequestContentConfig {
   enabled: boolean
   quota_gb: number
+  /** 被官方拒答的请求单独留存 */
+  refused_enabled: boolean
+  refused_quota_gb: number
+  refused_days: number
 }
 
 export interface RequestContentDay {
@@ -21,6 +25,10 @@ export interface RequestContentStatus {
   written: number
   dropped: number
   queued: number
+  refused_used_bytes: number
+  refused_quota_bytes: number
+  refused_days: RequestContentDay[] | null
+  refused_dropped: number
 }
 
 export interface RequestContentRecord {
@@ -40,6 +48,9 @@ export interface RequestContentRecord {
   truncated?: boolean
   body?: string
   excerpt?: string
+  refusal_status?: number
+  refusal_category?: string
+  refusal_message?: string
 }
 
 export interface RequestContentQuery {
@@ -49,14 +60,15 @@ export interface RequestContentQuery {
   user_id?: number | ''
   keyword?: string
   limit?: number
+  refused?: boolean
 }
 
 const basePath = '/admin/request-content'
 
-function cleanQuery(q: RequestContentQuery): Record<string, string | number> {
-  const out: Record<string, string | number> = {}
+function cleanQuery(q: RequestContentQuery): Record<string, string | number | boolean> {
+  const out: Record<string, string | number | boolean> = {}
   for (const [k, v] of Object.entries(q)) {
-    if (v !== '' && v !== undefined && v !== null) out[k] = v as string | number
+    if (v !== '' && v !== undefined && v !== null && v !== false) out[k] = v as string | number | boolean
   }
   return out
 }

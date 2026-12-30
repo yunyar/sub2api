@@ -28,7 +28,10 @@ import (
 //     assistant 预填充）：只取决于模型，按「请求模型 + 映射模型」记住。
 //  3. 未识别的内容块类型（Input tag 'x' found using 'type'）：只取决于类型和 anthropic-beta，
 //     按「类型 + beta 集合」记住。
+//  4. 上游按会话屏蔽（cyber 会话屏蔽、forbidden thinking tag）：上游返回 403，客户端会反复重试
+//     同一对话。按对话记住，短时间内直接在本地返回同样的错误。
 const (
+	anthropicLearnedBlockTTL    = 30 * time.Minute
 	anthropicLearnedPromptTTL   = 30 * time.Minute
 	anthropicLearnedModelTTL    = 6 * time.Hour
 	anthropicLearnedTagTTL      = 6 * time.Hour
@@ -149,6 +152,72 @@ func anthropicTextBytes(body []byte) int {
 	return total
 }
 
+// ---- 4. 会话被上游屏蔽 ----
+
+const (
+	anthropicSessionBlockedFragment   = "blocked by cyber-security policy"
+	anthropicSessionBlockedFragmentZh = "会话已被网络安全策略屏蔽"
+)
+
+const anthropicThinkingTagFragment = "forbidden thinking tag detected"
+
+var anthropicThinkingTag = regexp.MustCompile(`(?i)(?:<|\\u003c)/?(?:antml:)?think(?:ing)?\b`)
+
+// anthropicBlockedConversationMinBytes：没有会话 ID 的单轮对话，首条消息太短（如 hi）时
+// 不同终端用户会撞在一起，不学习。
+const anthropicBlockedConversationMinBytes = 200
+
+// anthropicBlockedConversationKey 识别被屏蔽的对话。比超长学习更严格：没有会话 ID 时
+// 同时比较首条消息与首条回复，避免把开场白相同的不同对话一起拦下。识别不了时返回空。
+func anthropicBlockedConversationKey(c *gin.Context, apiKey *service.APIKey, body []byte) string {
+	key := anthropicConversationKey(c, apiKey, body)
+	if strings.Contains(key, "|s|") {
+		return "blocked|" + key
+	}
+	first := gjson.GetBytes(body, "messages.0").Raw
+	second := gjson.GetBytes(body, "messages.1").Raw
+	if first == "" || (second == "" && len(first) < anthropicBlockedConversationMinBytes) {
+		return ""
+	}
+	return fmt.Sprintf("blocked|%s|%x", key, sha256.Sum256([]byte(second)))
+}
+
+func (r *anthropicLearnedRequest) conversationBlocked() (string, bool) {
+	if r.blockedKey == "" {
+		return "", false
+	}
+	v, ok := anthropicLearned.get(r.blockedKey)
+	if !ok {
+		return "", false
+	}
+	message, _ := v.(string)
+	// 对话里已经去掉思考标签的，放行。
+	if strings.Contains(message, anthropicThinkingTagFragment) && !anthropicThinkingTag.Match(r.body) {
+		return "", false
+	}
+	return message, message != ""
+}
+
+// learnConversationBlock 从最后一次上游尝试的 403 中学习会话屏蔽。网关会把它改写成 502 返回，
+// 所以不能用最终状态码判断；换账号后成功的请求不学习。
+func (r *anthropicLearnedRequest) learnConversationBlock(c *gin.Context) {
+	if r.blockedKey == "" || c.Writer.Status() < http.StatusBadRequest {
+		return
+	}
+	v, _ := c.Get(service.OpsUpstreamErrorsKey)
+	events, _ := v.([]*service.OpsUpstreamErrorEvent)
+	if len(events) == 0 || events[len(events)-1] == nil {
+		return
+	}
+	last := events[len(events)-1]
+	if last.UpstreamStatusCode != http.StatusForbidden {
+		return
+	}
+	if strings.Contains(last.Message, anthropicSessionBlockedFragment) || strings.Contains(last.Message, anthropicSessionBlockedFragmentZh) || strings.Contains(last.Message, anthropicThinkingTagFragment) {
+		anthropicLearned.set(r.blockedKey, last.Message, anthropicLearnedBlockTTL)
+	}
+}
+
 // ---- 2. 模型级参数限制 ----
 
 type anthropicModelRule struct {
@@ -236,6 +305,7 @@ func findLearnedContentTag(root gjson.Result, beta string) (string, bool) {
 // anthropicLearnedRequest 是一次请求参与学习/拦截所需的上下文。
 type anthropicLearnedRequest struct {
 	conversation string
+	blockedKey   string
 	reqModel     string
 	mappedModel  string
 	beta         string
@@ -255,6 +325,7 @@ func (h *GatewayHandler) anthropicLearnedRequestFor(c *gin.Context, apiKey *serv
 	}
 	return &anthropicLearnedRequest{
 		conversation: anthropicConversationKey(c, apiKey, body),
+		blockedKey:   anthropicBlockedConversationKey(c, apiKey, body),
 		reqModel:     reqModel,
 		mappedModel:  mappedModel,
 		beta:         c.GetHeader("anthropic-beta"),
@@ -310,6 +381,7 @@ func (r *anthropicLearnedRequest) promptTooLong() (string, bool) {
 
 // learn 在请求结束后调用，从上游最终返回的 400 原文中学习。
 func (r *anthropicLearnedRequest) learn(c *gin.Context) {
+	r.learnConversationBlock(c)
 	status, message, ok := finalUpstreamRejection(c)
 	if !ok || status != http.StatusBadRequest {
 		return
@@ -342,13 +414,18 @@ func (r *anthropicLearnedRequest) learn(c *gin.Context) {
 
 // rejectLearnedAnthropicRequest 命中已学习规律时直接写回错误，返回 true。
 func (h *GatewayHandler) rejectLearnedAnthropicRequest(c *gin.Context, reqLog *zap.Logger, r *anthropicLearnedRequest) bool {
-	message, hit := r.learnedRejection()
+	status, errType := http.StatusForbidden, "permission_error"
+	message, hit := r.conversationBlocked()
+	if !hit {
+		status, errType = http.StatusBadRequest, "invalid_request_error"
+		message, hit = r.learnedRejection()
+	}
 	if !hit {
 		return false
 	}
 	if reqLog != nil {
 		reqLog.Info("gateway.anthropic_learned_rejected", zap.String("reason", message), zap.String("user_agent", c.Request.UserAgent()))
 	}
-	h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", message)
+	h.errorResponse(c, status, errType, message)
 	return true
 }

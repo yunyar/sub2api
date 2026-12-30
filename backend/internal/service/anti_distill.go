@@ -113,6 +113,12 @@ type AntiDistillConfig struct {
 	PointsFrontier    int `json:"points_frontier"`
 	PointsWindowHours int `json:"points_window_hours"`
 
+	// BreakerEnabled 同源熔断：同一套模板在 BreakerHours 内被官方判定蒸馏 / 前沿 AI 开发达到 BreakerThreshold 次（不同提问），
+	// 整套模板停用 BreakerHours 小时。
+	BreakerEnabled   bool `json:"breaker_enabled"`
+	BreakerThreshold int  `json:"breaker_threshold"`
+	BreakerHours     int  `json:"breaker_hours"`
+
 	PenaltiesEnabled bool `json:"penalties_enabled"`
 
 	// 邮件：积分达到 WarnPoints 即发提醒（设为 1 表示首次命中就发）；EmailMaxPerHour 限制每个用户每小时最多收到几封。
@@ -210,6 +216,9 @@ func DefaultAntiDistillConfig() *AntiDistillConfig {
 		PointsSafeguard:             2,
 		FrontierLearningEnabled:     true,
 		PointsFrontier:              3,
+		BreakerEnabled:              true,
+		BreakerThreshold:            2,
+		BreakerHours:                24,
 		PointsWindowHours:           24,
 		PenaltiesEnabled:            true,
 		EmailEnabled:                true,
@@ -293,6 +302,8 @@ func (cfg *AntiDistillConfig) normalize() {
 	clampAntiDistillInt(&cfg.PointsUpstreamRefusal, 0, 100)
 	clampAntiDistillInt(&cfg.PointsSafeguard, 0, 100)
 	clampAntiDistillInt(&cfg.PointsFrontier, 0, 100)
+	clampAntiDistillInt(&cfg.BreakerThreshold, 1, 100)
+	clampAntiDistillInt(&cfg.BreakerHours, 1, 720)
 	if cfg.PointsWindowHours <= 0 {
 		cfg.PointsWindowHours = def.PointsWindowHours
 	}
@@ -483,6 +494,8 @@ type antiDistillRequestState struct {
 	excerptFull string
 	// system 是截断后的 system 文本，上游拒答时用于扣分前 Jev 复核。
 	system string
+	// breakerKeys 是请求所属模板的标识，上游拒答时用于同源熔断计数。
+	breakerKeys []string
 }
 
 type antiDistillRuntime struct {
@@ -714,9 +727,14 @@ func (s *AntiDistillService) Check(ctx context.Context, c *gin.Context, input An
 	if cfg.JevEnabled {
 		input.jevDoc = buildAntiDistillJevDocument(input.Protocol, input.Body, system, lastUser)
 	}
+	var breakerKeys []string
+	if cfg.BreakerEnabled {
+		breakerKeys = antiDistillBreakerKeys(input, system)
+	}
 	if c != nil {
 		c.Set(antiDistillRequestStateCtxKey, &antiDistillRequestState{
-			svc: s, input: stripAntiDistillBody(input), fingerprint: fingerprint, excerpt: trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes),
+			breakerKeys: breakerKeys,
+			svc:         s, input: stripAntiDistillBody(input), fingerprint: fingerprint, excerpt: trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes),
 			excerptFull: trimAntiDistillRunes(lastUser, antiDistillSimilarMaxRunes),
 			system:      trimAntiDistillRunes(system, antiDistillJevSystemRunes),
 		})
@@ -760,6 +778,17 @@ func (s *AntiDistillService) Check(ctx context.Context, c *gin.Context, input An
 				s.recordAsync(cfg, input, AntiDistillActionPromptObserve, AntiDistillRuleFingerprint, 0, detail, trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes))
 			}
 		}
+	}
+
+	// ③c 同源熔断：同一套模板已多次被官方拒答，换内容也不再放行。
+	if key := s.openBreakerKey(ctx, breakerKeys); key != "" {
+		excerpt := trimAntiDistillRunes(lastUser, antiDistillMaxExcerptRunes)
+		if enforce {
+			s.recordAsync(cfg, input, AntiDistillActionFingerprintBlock, AntiDistillRuleTemplateBreaker, 0, "fingerprint="+key, excerpt)
+			s.countBlocked()
+			return &AntiDistillDecision{Blocked: true, StatusCode: http.StatusForbidden, ErrorType: "permission_error", Message: cfg.BlockMessage, Rule: AntiDistillRuleTemplateBreaker, Fingerprint: key}
+		}
+		s.recordAsync(cfg, input, AntiDistillActionPromptObserve, AntiDistillRuleTemplateBreaker, 0, "fingerprint="+key, excerpt)
 	}
 
 	// ④ 提示词规则（只扫 system 与最后一条 user 文本）
@@ -806,6 +835,7 @@ func NotifyAntiDistillUpstreamRefusal(c *gin.Context, statusCode int, upstreamMe
 	if c == nil || !IsAnthropicDistillationRefusal(upstreamMessage) {
 		return
 	}
+	archiveRefusedRequest(c, statusCode, AntiDistillRuleUpstreamRefusal, upstreamMessage)
 	raw, ok := c.Get(antiDistillRequestStateCtxKey)
 	if !ok {
 		return
@@ -827,6 +857,7 @@ func NotifyAntiDistillUpstreamSafeguard(c *gin.Context, statusCode int, category
 	if c == nil {
 		return
 	}
+	archiveRefusedRequest(c, statusCode, category, upstreamMessage)
 	raw, ok := c.Get(antiDistillRequestStateCtxKey)
 	if !ok {
 		return
@@ -936,6 +967,9 @@ func (s *AntiDistillService) recordRefusal(state *antiDistillRequestState, rule 
 			if cfg.RefusalSimilarityEnabled {
 				s.rememberRefusalSignature(ctx, fingerprint, state.excerptFull, ttl)
 			}
+		}
+		if learn && rule != AntiDistillRuleUpstreamSafeguard {
+			s.noteBreakerRefusal(ctx, cfg, input, state.breakerKeys)
 		}
 		pts, note := s.jevPenaltyReview(ctx, cfg, input, points, state.system, state.excerpt)
 		s.record(ctx, cfg, input, AntiDistillActionUpstreamRefusal, rule, pts, prependAntiDistillNote(note, detail), state.excerpt)
@@ -1399,6 +1433,9 @@ func (s *AntiDistillService) DeleteFingerprint(ctx context.Context, fingerprint 
 		return false, errors.New("anti distill store unavailable")
 	}
 	fingerprint = strings.TrimSpace(fingerprint)
+	if released, err := s.releaseBreaker(ctx, fingerprint); err != nil || released {
+		return released, err
+	}
 	deleted, err := s.store.DeleteFingerprint(ctx, fingerprint)
 	if err != nil {
 		return deleted, err

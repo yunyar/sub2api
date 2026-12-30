@@ -31,6 +31,8 @@ const (
 	antiDistillRiskPromptMinRunes  = 200
 	antiDistillRiskPrefixRunes     = 100
 	antiDistillRiskLongOutputToken = 16000
+	antiDistillRiskPartMinRunes    = 400
+	antiDistillRiskPartRunes       = 200
 )
 
 // AntiDistillRiskWeights 每个特征的分值（负数为减分），管理员可调。
@@ -83,6 +85,8 @@ type antiDistillRiskFeatures struct {
 	// Batch 由 finishRisk 填写：命中模板复用、重复提问或伪造身份时为 true，Jev 只能加分不能减分。
 	Batch                     bool
 	TemplateHash, ContentHash string
+	// TemplateParts 是长系统提示词开头、结尾两段的哈希：只改其中一处时另一段仍能认出同一模板。
+	TemplateParts []string
 }
 
 var (
@@ -157,9 +161,12 @@ func extractAntiDistillRiskFeatures(protocol string, body []byte, system, lastUs
 	}
 	switch {
 	case utf8.RuneCountInString(strings.TrimSpace(system)) >= antiDistillRiskSystemMinRunes:
-		f.TemplateHash = AntiDistillFingerprint("s:" + system)
+		f.TemplateHash = AntiDistillFingerprint("s:" + antiDistillDigits.ReplaceAllString(system, "#"))
+		if f.SingleTurn && f.NoTools {
+			f.TemplateParts = antiDistillTemplateParts(system)
+		}
 	case utf8.RuneCountInString(lastUser) >= antiDistillRiskPromptMinRunes:
-		f.TemplateHash = AntiDistillFingerprint("p:" + trimAntiDistillRunes(lastUser, antiDistillRiskPrefixRunes))
+		f.TemplateHash = AntiDistillFingerprint("p:" + antiDistillDigits.ReplaceAllString(trimAntiDistillRunes(lastUser, antiDistillRiskPrefixRunes), "#"))
 	}
 	if strings.TrimSpace(lastUser) != "" {
 		f.ContentHash = AntiDistillFingerprint(lastUser)
@@ -169,6 +176,18 @@ func extractAntiDistillRiskFeatures(protocol string, body []byte, system, lastUs
 		f.ShapeHash = AntiDistillFingerprint("shape:" + antiDistillDigits.ReplaceAllString(trimAntiDistillRunes(strings.TrimSpace(lastUser), antiDistillRiskPrefixRunes*2), "#"))
 	}
 	return f
+}
+
+// antiDistillTemplateParts 返回长系统提示词开头与结尾两段的哈希；太短时为空。
+func antiDistillTemplateParts(system string) []string {
+	r := []rune(strings.TrimSpace(antiDistillDigits.ReplaceAllString(system, "#")))
+	if len(r) < antiDistillRiskPartMinRunes {
+		return nil
+	}
+	return []string{
+		AntiDistillFingerprint("head:" + string(r[:antiDistillRiskPartRunes])),
+		AntiDistillFingerprint("tail:" + string(r[len(r)-antiDistillRiskPartRunes:])),
+	}
 }
 
 // antiDistillWantsThinkingText 判断请求是否明确索取思考文本（借鉴 vm2api inboundWantsThinkingText）。
@@ -239,7 +258,24 @@ func (s *AntiDistillService) finishRisk(ctx context.Context, cfg *AntiDistillCon
 			slog.Warn("anti_distill.risk_counters_failed", "error", err)
 		}
 	}
+	if fs, ok := s.store.(AntiDistillRiskFanoutStore); ok && !input.deviceTrusted && f.ContentHash != "" && distinct < int64(cfg.RiskTemplateMin) {
+		// 系统提示词改几个字就会换一个模板哈希；再按开头、结尾两段分别统计不同提问数（复用同一去重计数能力）。
+		for _, part := range f.TemplateParts {
+			n, err := fs.RiskModelFanout(ctx, antiDistillRiskScope(input, f), "part:"+part, f.ContentHash, cfg.riskWindow())
+			if err != nil {
+				slog.Warn("anti_distill.risk_template_part_failed", "error", err)
+				continue
+			}
+			if n > distinct {
+				distinct = n
+			}
+		}
+	}
 	templateReuse := f.TemplateHash != "" && distinct >= int64(cfg.RiskTemplateMin)
+	if templateReuse && !input.deviceTrusted && cfg.RiskWeights.CacheControl < 0 {
+		// 批量模板加一个 cache_control 字段就能降分放行；没有可信终端标识时不再减分。
+		f.CacheControl = false
+	}
 	duplicate := f.ContentHash != "" && dup >= int64(cfg.RiskDuplicateMin)
 	if fs, ok := s.store.(AntiDistillRiskFanoutStore); ok && cfg.RiskModelFanoutMin > 0 && f.ShapeHash != "" && input.Model != "" {
 		// 同题多模型按 API Key 统计：评测 / 采样脚本常常换终端但同一题轮流发给多个模型。

@@ -212,3 +212,80 @@ func TestAnthropicLearnedRejections(t *testing.T) {
 		require.False(t, ok)
 	})
 }
+
+func TestAnthropicBlockedConversation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	resetAnthropicRejectionMemosForTest(t)
+	h := &GatewayHandler{cfg: &config.Config{}}
+	apiKey := &service.APIKey{ID: 9, UserID: 374, Group: &service.Group{Platform: service.PlatformAnthropic}}
+	request := func(session, body string) (*gin.Context, *httptest.ResponseRecorder, *anthropicLearnedRequest) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		if session != "" {
+			c.Request.Header.Set("X-Claude-Code-Session-Id", session)
+		}
+		r, ok := h.anthropicLearnedRequestFor(c, apiKey, "claude-opus-5-5", "", []byte(body))
+		require.True(t, ok)
+		return c, rec, r
+	}
+	const blocked = "This session is blocked by cyber-security policy. Please start a new session."
+	const thinkTag = "forbidden thinking tag detected"
+	// 上游 403 经换号后以 502 返回客户端
+	fail := func(session, body, message string, upstream, client int) {
+		c, _, r := request(session, body)
+		c.Set(service.OpsUpstreamErrorsKey, []*service.OpsUpstreamErrorEvent{{UpstreamStatusCode: upstream, Message: message}})
+		c.Status(client)
+		r.learn(c)
+	}
+	rejected := func(session, body string) (bool, *httptest.ResponseRecorder) {
+		c, rec, r := request(session, body)
+		return h.rejectLearnedAnthropicRequest(c, nil, r), rec
+	}
+	turns := func(first, reply, next string) string {
+		return `{"model":"claude-opus-5-5","messages":[{"role":"user","content":"` + first + `"},{"role":"assistant","content":"` + reply + `"},{"role":"user","content":"` + next + `"}]}`
+	}
+	single := func(text string) string {
+		return `{"model":"claude-opus-5-5","messages":[{"role":"user","content":"` + text + `"}]}`
+	}
+
+	fail("s-1", turns("a", "b", "c"), blocked, http.StatusForbidden, http.StatusBadGateway)
+	hit, rec := rejected("s-1", turns("a", "b", "retry"))
+	require.True(t, hit)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.Contains(t, rec.Body.String(), "blocked by cyber-security policy")
+	hit, _ = rejected("s-2", turns("a", "b", "c"))
+	require.False(t, hit, "其他会话不受影响")
+
+	// 换账号后成功、或不是 403 的不学习
+	fail("s-3", turns("a", "b", "c"), blocked, http.StatusForbidden, http.StatusOK)
+	hit, _ = rejected("s-3", turns("a", "b", "c"))
+	require.False(t, hit)
+	fail("s-4", turns("a", "b", "c"), blocked, http.StatusBadGateway, http.StatusBadGateway)
+	hit, _ = rejected("s-4", turns("a", "b", "c"))
+	require.False(t, hit)
+
+	// 没有会话 ID：首条回复不同就是不同对话；短的单轮请求不学习
+	fail("", turns("hi", "one", "c"), blocked, http.StatusForbidden, http.StatusBadGateway)
+	hit, _ = rejected("", turns("hi", "one", "d"))
+	require.True(t, hit)
+	hit, _ = rejected("", turns("hi", "two", "d"))
+	require.False(t, hit)
+	fail("", single("hi"), blocked, http.StatusForbidden, http.StatusBadGateway)
+	hit, _ = rejected("", single("hi"))
+	require.False(t, hit)
+	long := strings.Repeat("long question ", 20)
+	fail("", single(long), blocked, http.StatusForbidden, http.StatusBadGateway)
+	hit, _ = rejected("", single(long))
+	require.True(t, hit)
+
+	// 思考标签：仍带标签的拒绝，清理后放行
+	for i, tag := range []string{"<thinking>x</thinking>", `\u003cthink\u003e`, "<thinking>"} {
+		session := "think-" + strings.Repeat("x", i+1)
+		fail(session, turns("a", tag, "c"), thinkTag, http.StatusForbidden, http.StatusTooManyRequests)
+		hit, _ = rejected(session, turns("a", tag, "d"))
+		require.True(t, hit, tag)
+		hit, _ = rejected(session, turns("a", "clean", "d"))
+		require.False(t, hit)
+	}
+}

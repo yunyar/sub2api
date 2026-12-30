@@ -74,6 +74,19 @@
             <input v-model="form.group_ids" class="input" placeholder="31" />
             <p class="input-hint">{{ t('admin.antiDistill.fields.groupIdsHint') }}</p>
           </div>
+          <div data-test="anti-distill-breaker">
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label class="input-label">{{ t('admin.antiDistill.fields.breakerThreshold') }}</label>
+                <input v-model.number="form.breaker_threshold" type="number" min="1" max="100" class="input" />
+              </div>
+              <div>
+                <label class="input-label">{{ t('admin.antiDistill.fields.breakerHours') }}</label>
+                <input v-model.number="form.breaker_hours" type="number" min="1" max="720" class="input" />
+              </div>
+            </div>
+            <p class="input-hint">{{ t('admin.antiDistill.fields.breakerHint') }}</p>
+          </div>
           <div>
             <label class="input-label">{{ t('admin.antiDistill.fields.fingerprintTtl') }}</label>
             <input v-model.number="form.fingerprint_ttl_days" type="number" min="1" max="365" class="input" />
@@ -438,6 +451,7 @@ const toggleLabels: Record<BoolKey, string> = {
   safeguard_learning_enabled: 'admin.antiDistill.fields.safeguardLearning',
   frontier_learning_enabled: 'admin.antiDistill.fields.frontierLearning',
   frontier_penalty_enabled: 'admin.antiDistill.fields.frontierPenalty',
+  breaker_enabled: 'admin.antiDistill.fields.breaker',
   jev_flag_penalty: 'admin.antiDistill.fields.jevFlagPenalty',
   email_enabled: 'admin.antiDistill.fields.emailEnabled',
   email_on_suspend: 'admin.antiDistill.fields.emailOnSuspend',
@@ -453,7 +467,7 @@ const toggleLabels: Record<BoolKey, string> = {
   jev_penalty_review: 'admin.antiDistill.fields.jevPenaltyReview',
 }
 
-const detectionToggles: BoolKey[] = ['enabled', 'block_invalid_params', 'prompt_rules_enabled', 'fingerprint_enabled', 'refusal_similarity_enabled', 'safeguard_learning_enabled', 'frontier_learning_enabled']
+const detectionToggles: BoolKey[] = ['enabled', 'block_invalid_params', 'prompt_rules_enabled', 'fingerprint_enabled', 'refusal_similarity_enabled', 'safeguard_learning_enabled', 'frontier_learning_enabled', 'breaker_enabled']
 
 const riskFields: FieldDef[] = [
   { key: 'risk_observe_score', label: 'admin.antiDistill.fields.riskObserveScore', min: 1, max: 100 },

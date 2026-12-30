@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -25,24 +27,31 @@ import (
 const SettingKeyRequestContentConfig = "request_content_config"
 
 const (
-	requestContentDirName       = "request_content"
-	requestContentQueueSize     = 2048
-	requestContentMaxBody       = 1 << 20 // 单条请求最多保存 1MB，超出截断
-	requestContentConfigTTL     = 30 * time.Second
-	requestContentForceCompress = 24 * time.Hour // 一直不空闲时，超过该时长也强制压缩
-	requestContentSettleDelay   = 2 * time.Minute
-	requestContentSearchLimit   = 200
-	requestContentExcerptRunes  = 300
+	requestContentDirName = "request_content"
+	// 官方拒答请求单独存放，数量少，单条上限放宽到 4MB。
+	requestContentRefusedDirName = "refused_requests"
+	requestContentRefusedMaxBody = 4 << 20
+	requestContentQueueSize      = 2048
+	requestContentMaxBody        = 1 << 20 // 单条请求最多保存 1MB，超出截断
+	requestContentConfigTTL      = 30 * time.Second
+	requestContentForceCompress  = 24 * time.Hour // 一直不空闲时，超过该时长也强制压缩
+	requestContentSettleDelay    = 2 * time.Minute
+	requestContentSearchLimit    = 200
+	requestContentExcerptRunes   = 300
 )
 
 // RequestContentConfig 是管理员可调的留存配置。
 type RequestContentConfig struct {
 	Enabled bool    `json:"enabled"`
 	QuotaGB float64 `json:"quota_gb"`
+	// 被官方拒答的请求单独保存，有自己的配额与天数，不受上面的配额清理影响。
+	RefusedEnabled bool    `json:"refused_enabled"`
+	RefusedQuotaGB float64 `json:"refused_quota_gb"`
+	RefusedDays    int     `json:"refused_days"`
 }
 
 func DefaultRequestContentConfig() RequestContentConfig {
-	return RequestContentConfig{Enabled: true, QuotaGB: 10}
+	return RequestContentConfig{Enabled: true, QuotaGB: 10, RefusedEnabled: true, RefusedQuotaGB: 5, RefusedDays: 365}
 }
 
 func (c *RequestContentConfig) normalize() {
@@ -52,9 +61,19 @@ func (c *RequestContentConfig) normalize() {
 	if c.QuotaGB > 10240 {
 		c.QuotaGB = 10240
 	}
+	if c.RefusedQuotaGB <= 0 {
+		c.RefusedQuotaGB = 5
+	}
+	c.RefusedQuotaGB = min(c.RefusedQuotaGB, 10240)
+	if c.RefusedDays <= 0 {
+		c.RefusedDays = 365
+	}
+	c.RefusedDays = min(c.RefusedDays, 3650)
 }
 
 func (c RequestContentConfig) quotaBytes() int64 { return int64(c.QuotaGB * (1 << 30)) }
+
+func (c RequestContentConfig) refusedQuotaBytes() int64 { return int64(c.RefusedQuotaGB * (1 << 30)) }
 
 // RequestContentRecord 是落盘的一行（JSON Lines）。
 type RequestContentRecord struct {
@@ -74,6 +93,10 @@ type RequestContentRecord struct {
 	Truncated  bool      `json:"truncated,omitempty"`
 	Body       string    `json:"body,omitempty"`
 	Excerpt    string    `json:"excerpt,omitempty"` // 仅检索结果使用，不落盘
+	// 以下仅「官方拒答」留存使用。
+	RefusalStatus   int    `json:"refusal_status,omitempty"`
+	RefusalCategory string `json:"refusal_category,omitempty"`
+	RefusalMessage  string `json:"refusal_message,omitempty"`
 }
 
 // RequestContentDay 是某一天的占用统计。
@@ -93,6 +116,11 @@ type RequestContentStatus struct {
 	Written    int64                `json:"written"`
 	Dropped    int64                `json:"dropped"`
 	Queued     int                  `json:"queued"`
+
+	RefusedUsedBytes  int64               `json:"refused_used_bytes"`
+	RefusedQuotaBytes int64               `json:"refused_quota_bytes"`
+	RefusedDays       []RequestContentDay `json:"refused_days"`
+	RefusedDropped    int64               `json:"refused_dropped"`
 }
 
 type RequestContentQuery struct {
@@ -102,6 +130,7 @@ type RequestContentQuery struct {
 	UserID    int64
 	Keyword   string
 	Limit     int
+	Refused   bool // 检索「官方拒答」留存
 }
 
 // RequestContentService 把网关请求内容按小时写入数据目录，异步、不阻塞请求：
@@ -118,6 +147,8 @@ type RequestContentService struct {
 	cfg       atomic.Pointer[requestContentRuntime]
 	refreshMu sync.Mutex
 	fileMu    sync.Mutex // 维护任务与检索之间互斥文件替换
+
+	refused *RequestContentService // 官方拒答请求的独立留存，目录与配额都分开
 }
 
 type requestContentRuntime struct {
@@ -129,6 +160,7 @@ func NewRequestContentService(settingRepo SettingRepository, contentModeration *
 	dir := filepath.Join(requestContentDataDir(), requestContentDirName)
 	svc := newRequestContentService(settingRepo, dir)
 	go svc.writeLoop()
+	go svc.refused.writeLoop()
 	go svc.maintainLoop()
 	if contentModeration != nil {
 		contentModeration.requestContent.Store(svc)
@@ -137,6 +169,12 @@ func NewRequestContentService(settingRepo SettingRepository, contentModeration *
 }
 
 func newRequestContentService(settingRepo SettingRepository, dir string) *RequestContentService {
+	svc := newRequestContentStore(settingRepo, dir)
+	svc.refused = newRequestContentStore(settingRepo, filepath.Join(filepath.Dir(dir), requestContentRefusedDirName))
+	return svc
+}
+
+func newRequestContentStore(settingRepo SettingRepository, dir string) *RequestContentService {
 	return &RequestContentService{
 		settingRepo: settingRepo,
 		dir:         dir,
@@ -214,10 +252,14 @@ func (s *RequestContentService) Capture(ctx context.Context, rec RequestContentR
 	if s == nil || len(body) == 0 || !s.config(ctx).Enabled {
 		return
 	}
+	s.enqueue(rec, body, requestContentMaxBody)
+}
+
+func (s *RequestContentService) enqueue(rec RequestContentRecord, body []byte, maxBody int) {
 	rec.Time = s.now()
 	rec.BodyBytes = len(body)
-	if len(body) > requestContentMaxBody {
-		body = body[:requestContentMaxBody]
+	if len(body) > maxBody {
+		body = body[:maxBody]
 		rec.Truncated = true
 	}
 	rec.Body = string(body) // string() 会复制，后续请求体被改写也不影响
@@ -226,6 +268,47 @@ func (s *RequestContentService) Capture(ctx context.Context, rec RequestContentR
 	default:
 		s.dropped.Add(1)
 	}
+}
+
+// requestContentPending 是当前请求的留存信息；body 只引用原请求体，确认被官方拒答时才复制。
+type requestContentPending struct {
+	svc  *RequestContentService
+	rec  RequestContentRecord
+	body []byte
+}
+
+const requestContentPendingCtxKey = "request_content_pending"
+
+// Track 在请求上下文中登记留存信息，供上游拒答时单独保存。
+func (s *RequestContentService) Track(c *gin.Context, rec RequestContentRecord, body []byte) {
+	if s == nil || c == nil || len(body) == 0 {
+		return
+	}
+	c.Set(requestContentPendingCtxKey, &requestContentPending{svc: s, rec: rec, body: body})
+}
+
+// archiveRefusedRequest 单独保存被官方拒答的请求，每个请求只保存一次；不依赖防蒸馏开关与普通留存开关。
+func archiveRefusedRequest(c *gin.Context, status int, category, message string) {
+	if c == nil {
+		return
+	}
+	v, _ := c.Get(requestContentPendingCtxKey)
+	p, ok := v.(*requestContentPending)
+	if !ok || p == nil || p.svc == nil || p.svc.refused == nil {
+		return
+	}
+	c.Set(requestContentPendingCtxKey, (*requestContentPending)(nil))
+	ctx := context.Background()
+	if c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	if !p.svc.config(ctx).RefusedEnabled {
+		return
+	}
+	rec := p.rec
+	rec.RefusalStatus, rec.RefusalCategory = status, strings.TrimSpace(category)
+	rec.RefusalMessage = trimAntiDistillRunes(strings.TrimSpace(message), 1000)
+	p.svc.refused.enqueue(rec, p.body, requestContentRefusedMaxBody)
 }
 
 // ---------- 写入 ----------
@@ -307,7 +390,33 @@ func (s *RequestContentService) maintain(ctx context.Context) {
 		}
 	}()
 	s.compressClosedHours()
-	s.enforceQuota(s.config(ctx).quotaBytes())
+	cfg := s.config(ctx)
+	s.enforceQuota(cfg.quotaBytes())
+	if r := s.refused; r != nil {
+		r.compressClosedHours()
+		r.enforceMaxAge(cfg.RefusedDays)
+		r.enforceQuota(cfg.refusedQuotaBytes())
+	}
+}
+
+// enforceMaxAge 删除超过保留天数的整天目录。
+func (s *RequestContentService) enforceMaxAge(maxDays int) {
+	if maxDays <= 0 {
+		return
+	}
+	oldest := s.now().AddDate(0, 0, -maxDays).Format("2006-01-02")
+	days, _ := s.scanDays()
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+	for _, d := range days {
+		if d.Date >= oldest {
+			return
+		}
+		if err := os.RemoveAll(filepath.Join(s.dir, d.Date)); err != nil {
+			slog.Warn("request_content.remove_day_failed", "date", d.Date, "error", err)
+			return
+		}
+	}
 }
 
 // compressClosedHours 只压缩已结束且已静置的小时文件；系统不空闲时跳过（超过 24 小时的强制压缩）。
@@ -473,7 +582,15 @@ func (s *RequestContentService) Status(ctx context.Context) RequestContentStatus
 	for i, j := 0, len(days)-1; i < j; i, j = i+1, j-1 {
 		days[i], days[j] = days[j], days[i] // 最近的在前
 	}
+	var refusedDays []RequestContentDay
+	var refusedBytes, refusedDropped int64
+	if s.refused != nil {
+		refusedDays, refusedBytes = s.refused.scanDays()
+		slices.Reverse(refusedDays)
+		refusedDropped = s.refused.dropped.Load()
+	}
 	return RequestContentStatus{
+		RefusedUsedBytes: refusedBytes, RefusedQuotaBytes: cfg.refusedQuotaBytes(), RefusedDays: refusedDays, RefusedDropped: refusedDropped,
 		Config: cfg, Dir: s.dir, UsedBytes: total, QuotaBytes: cfg.quotaBytes(), Days: days,
 		Written: s.written.Load(), Dropped: s.dropped.Load(), Queued: len(s.queue),
 	}
@@ -517,6 +634,10 @@ func (s *RequestContentService) Get(q RequestContentQuery) (*RequestContentRecor
 }
 
 func (s *RequestContentService) scan(q RequestContentQuery, fn func(RequestContentRecord) bool) error {
+	if q.Refused && s.refused != nil {
+		q.Refused = false
+		return s.refused.scan(q, fn)
+	}
 	if _, err := time.Parse("2006-01-02", q.Date); err != nil || q.Hour < -1 || q.Hour > 23 {
 		return ErrRequestContentBadQuery
 	}
@@ -581,7 +702,7 @@ func (s *RequestContentService) scanFile(path string, fn func([]byte) bool) (boo
 		r = dec
 	}
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64<<10), 8*requestContentMaxBody)
+	sc.Buffer(make([]byte, 64<<10), 8*requestContentRefusedMaxBody)
 	for sc.Scan() {
 		if !fn(sc.Bytes()) {
 			return false, nil

@@ -75,6 +75,10 @@ export interface AntiDistillConfig {
   frontier_penalty_enabled: boolean
   points_frontier: number
   points_window_hours: number
+  /** 同源熔断：同一套模板多次被官方拒答后整套停用 */
+  breaker_enabled: boolean
+  breaker_threshold: number
+  breaker_hours: number
   penalties_enabled: boolean
   email_enabled: boolean
   warn_points: number

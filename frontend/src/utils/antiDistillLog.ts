@@ -27,6 +27,7 @@ const ruleKeys: Record<string, string> = {
   upstream_refusal: 'upstreamRefusal',
   upstream_safeguard: 'upstreamSafeguard',
   upstream_frontier: 'upstreamFrontier',
+  template_breaker: 'templateBreaker',
   request_risk: 'requestRisk',
   terminal_blocklist: 'terminal',
 }
@@ -165,6 +166,9 @@ function describeAntiDistillLogBase(row: ContentModerationLog, t: Translate): An
       }
     }
     case 'distill_fp_block':
+      if (rule === 'template_breaker') {
+        return { ...base, tone: 'block', label: t('admin.antiDistill.actions.templateBreaker'), reason: t('admin.antiDistill.reasons.templateBreaker') }
+      }
       return { ...base, tone: 'block', label: t('admin.antiDistill.actions.fingerprintBlock'), reason: t('admin.antiDistill.reasons.fingerprint') }
     case 'distill_upstream_refusal':
       return {

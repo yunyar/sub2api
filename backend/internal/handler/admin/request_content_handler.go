@@ -24,7 +24,8 @@ func (h *RequestContentHandler) GetStatus(c *gin.Context) {
 }
 
 func (h *RequestContentHandler) UpdateConfig(c *gin.Context) {
-	var req service.RequestContentConfig
+	// 以当前配置为底，旧页面没带的字段保持不变。
+	req := h.service.Status(c.Request.Context()).Config
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
@@ -43,6 +44,7 @@ func requestContentQuery(c *gin.Context) service.RequestContentQuery {
 		Hour:      -1,
 		RequestID: strings.TrimSpace(c.Query("request_id")),
 		Keyword:   strings.TrimSpace(c.Query("keyword")),
+		Refused:   c.Query("refused") == "true",
 	}
 	if v := strings.TrimSpace(c.Query("hour")); v != "" {
 		if h, err := strconv.Atoi(v); err == nil {
